@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     environment: Environment = "development"
     debug: bool = False
     api_v1_prefix: str = "/api/v1"
+    readiness_check_timeout_seconds: float = Field(default=2.0, ge=0.5, le=10.0)
 
     log_level: LogLevel = "INFO"
     log_format: LogFormat = "json"

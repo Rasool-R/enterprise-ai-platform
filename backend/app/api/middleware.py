@@ -5,9 +5,10 @@ import time
 import uuid
 
 import structlog
-from app.core.logging import reset_request_id, set_request_id
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from app.core.logging import reset_request_id, set_request_id
 
 REQUEST_ID_HEADER = "X-Request-ID"
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")

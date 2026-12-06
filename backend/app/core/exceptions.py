@@ -3,12 +3,13 @@
 from typing import Any
 
 import structlog
-from app.core.logging import get_request_id
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from app.core.logging import get_request_id
 
 logger = structlog.get_logger("app.exceptions")
 

@@ -4,19 +4,24 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import structlog
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
 from app import __version__
 from app.api.middleware import RequestContextMiddleware
 from app.api.routes.health import router as health_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+from app.core.readiness import DefaultReadinessChecker, ReadinessChecker
 
 logger = structlog.get_logger("app.lifecycle")
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    readiness_checker: ReadinessChecker | None = None,
+) -> FastAPI:
     """Build and configure the FastAPI application instance."""
     resolved_settings = settings or get_settings()
     configure_logging(
@@ -42,6 +47,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     application.state.settings = resolved_settings
+    application.state.readiness_checker = readiness_checker or DefaultReadinessChecker(
+        database_url=resolved_settings.database_url,
+        redis_url=resolved_settings.redis_url,
+        timeout_seconds=resolved_settings.readiness_check_timeout_seconds,
+    )
 
     application.add_middleware(
         CORSMiddleware,

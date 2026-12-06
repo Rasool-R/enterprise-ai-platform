@@ -5,8 +5,9 @@ import sys
 from contextvars import ContextVar, Token
 
 import structlog
-from app.core.config import LogFormat
 from structlog.types import EventDict, Processor, WrappedLogger
+
+from app.core.config import LogFormat
 
 _request_id_ctx: ContextVar[str | None] = ContextVar("request_id", default=None)
 
