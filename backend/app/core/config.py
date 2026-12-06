@@ -39,6 +39,10 @@ class Settings(BaseSettings):
         default="postgresql+psycopg://app_user:change_me_local_only@localhost:5432/enterprise_ai",
         min_length=1,
     )
+    db_pool_size: int = Field(default=5, ge=1, le=50)
+    db_max_overflow: int = Field(default=10, ge=0, le=100)
+    db_echo: bool = False
+
     redis_url: str = Field(
         default="redis://localhost:6379/0",
         min_length=1,

@@ -14,6 +14,7 @@ from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.readiness import DefaultReadinessChecker, ReadinessChecker
+from app.db.session import create_db_engine, create_session_factory
 
 logger = structlog.get_logger("app.lifecycle")
 
@@ -29,6 +30,9 @@ def create_app(
         log_format=resolved_settings.log_format,
     )
 
+    db_engine = create_db_engine(resolved_settings)
+    session_factory = create_session_factory(db_engine)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         logger.info(
@@ -37,8 +41,11 @@ def create_app(
             version=__version__,
             environment=resolved_settings.environment,
         )
-        yield
-        logger.info("service_stopping", service=resolved_settings.app_name)
+        try:
+            yield
+        finally:
+            await db_engine.dispose()
+            logger.info("service_stopping", service=resolved_settings.app_name)
 
     application = FastAPI(
         title=resolved_settings.app_name,
@@ -47,6 +54,8 @@ def create_app(
         lifespan=lifespan,
     )
     application.state.settings = resolved_settings
+    application.state.db_engine = db_engine
+    application.state.session_factory = session_factory
     application.state.readiness_checker = readiness_checker or DefaultReadinessChecker(
         database_url=resolved_settings.database_url,
         redis_url=resolved_settings.redis_url,
