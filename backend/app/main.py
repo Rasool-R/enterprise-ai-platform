@@ -1,0 +1,61 @@
+"""FastAPI application entrypoint and factory."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+import structlog
+from app import __version__
+from app.api.middleware import RequestContextMiddleware
+from app.api.routes.health import router as health_router
+from app.core.config import Settings, get_settings
+from app.core.exceptions import register_exception_handlers
+from app.core.logging import configure_logging
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+logger = structlog.get_logger("app.lifecycle")
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Build and configure the FastAPI application instance."""
+    resolved_settings = settings or get_settings()
+    configure_logging(
+        log_level=resolved_settings.log_level,
+        log_format=resolved_settings.log_format,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        logger.info(
+            "service_starting",
+            service=resolved_settings.app_name,
+            version=__version__,
+            environment=resolved_settings.environment,
+        )
+        yield
+        logger.info("service_stopping", service=resolved_settings.app_name)
+
+    application = FastAPI(
+        title=resolved_settings.app_name,
+        version=__version__,
+        debug=resolved_settings.debug,
+        lifespan=lifespan,
+    )
+    application.state.settings = resolved_settings
+
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=resolved_settings.cors_origin_list,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    application.add_middleware(RequestContextMiddleware)
+
+    register_exception_handlers(application)
+    application.include_router(health_router)
+
+    return application
+
+
+app = create_app()

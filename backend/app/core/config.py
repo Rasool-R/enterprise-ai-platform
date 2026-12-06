@@ -1,0 +1,84 @@
+"""Application configuration loaded and validated from environment variables."""
+
+from functools import lru_cache
+from typing import Literal, Self
+
+from pydantic import Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+Environment = Literal["development", "test", "staging", "production"]
+LogFormat = Literal["json", "console"]
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+
+
+class Settings(BaseSettings):
+    """Validated runtime settings for the backend service."""
+
+    model_config = SettingsConfigDict(
+        env_file=("../.env", ".env"),
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    app_name: str = Field(
+        default="Enterprise AI Knowledge & Workflow Platform",
+        min_length=1,
+    )
+    environment: Environment = "development"
+    debug: bool = False
+    api_v1_prefix: str = "/api/v1"
+
+    log_level: LogLevel = "INFO"
+    log_format: LogFormat = "json"
+
+    cors_origins: str = "http://localhost:5173,http://localhost:3000"
+
+    database_url: str = Field(
+        default="postgresql+psycopg://app_user:change_me_local_only@localhost:5432/enterprise_ai",
+        min_length=1,
+    )
+    redis_url: str = Field(
+        default="redis://localhost:6379/0",
+        min_length=1,
+    )
+
+    @field_validator("api_v1_prefix")
+    @classmethod
+    def validate_api_prefix(cls, value: str) -> str:
+        if not value.startswith("/"):
+            raise ValueError("API_V1_PREFIX must start with '/'.")
+        return value.rstrip("/")
+
+    @field_validator("database_url")
+    @classmethod
+    def validate_database_url(cls, value: str) -> str:
+        if not value.startswith(("postgresql://", "postgresql+psycopg://")):
+            raise ValueError("DATABASE_URL must use a PostgreSQL scheme.")
+        return value
+
+    @field_validator("redis_url")
+    @classmethod
+    def validate_redis_url(cls, value: str) -> str:
+        if not value.startswith(("redis://", "rediss://")):
+            raise ValueError("REDIS_URL must use a redis:// or rediss:// scheme.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_environment_constraints(self) -> Self:
+        if self.environment == "production" and self.debug:
+            raise ValueError("DEBUG cannot be enabled when ENVIRONMENT=production.")
+        if self.environment == "production" and "change_me_local_only" in self.database_url:
+            raise ValueError("Production DATABASE_URL cannot use the default local credential.")
+        return self
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        """Return configured CORS origins as a normalized list."""
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return a cached, validated Settings instance."""
+    return Settings()
