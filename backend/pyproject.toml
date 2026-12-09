@@ -18,6 +18,7 @@ dependencies = [
     "pydantic==2.10.4",
     "pydantic-settings==2.7.1",
     "PyJWT==2.10.1",
+    "PyMuPDF==1.25.1",
     "python-multipart==0.0.20",
     "redis==5.2.1",
     "sqlalchemy==2.0.36",
@@ -81,7 +82,7 @@ plugins = ["pydantic.mypy"]
 files = ["app", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["redis", "redis.*"]
+module = ["redis", "redis.*", "pymupdf", "pymupdf.*", "fitz", "fitz.*"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]
