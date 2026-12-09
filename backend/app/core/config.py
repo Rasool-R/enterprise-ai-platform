@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     llm_api_base_url: str = Field(default="https://api.openai.com/v1", min_length=1)
     llm_api_key: str = ""
     llm_model: str = Field(default="gpt-4o-mini", min_length=1)
+    llm_timeout_seconds: float = Field(default=60.0, ge=1.0, le=300.0)
+    llm_max_tokens: int = Field(default=1024, ge=64, le=16384)
+    llm_temperature: float = Field(default=0.1, ge=0.0, le=2.0)
+    llm_input_cost_per_1m_tokens: float = Field(default=0.15, ge=0.0)
+    llm_output_cost_per_1m_tokens: float = Field(default=0.60, ge=0.0)
 
     embedding_api_base_url: str = ""
     embedding_api_key: str = ""

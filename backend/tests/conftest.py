@@ -4,13 +4,14 @@ import asyncio
 import hashlib
 import math
 import sys
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from pathlib import Path
 
 import pytest
 from app.core.config import Settings
 from app.core.readiness import DependencyCheck, ReadinessReport
 from app.db.session import create_db_engine, get_db_session
+from app.llm.chat import ChatMessage, LLMCompletionResult, LLMUsage
 from app.llm.embeddings import EmbeddingBatchResult
 from app.main import create_app
 from app.storage.local import LocalStorageBackend
@@ -67,6 +68,57 @@ class FakeEmbeddingProvider:
         )
 
 
+class FakeLLMProvider:
+    """Deterministic offline LLM provider recording call history for tests."""
+
+    def __init__(
+        self,
+        *,
+        model_name: str = "test-llm-model",
+        response_text: str = "Grounded answer based on source [1].",
+        responder: Callable[[Sequence[ChatMessage]], str] | None = None,
+    ) -> None:
+        self._model_name = model_name
+        self.response_text = response_text
+        self.responder = responder
+        self.calls: list[list[ChatMessage]] = []
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    async def complete(
+        self,
+        messages: Sequence[ChatMessage],
+        *,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> LLMCompletionResult:
+        _ = (temperature, max_tokens)
+        recorded = list(messages)
+        self.calls.append(recorded)
+        content = self.responder(recorded) if self.responder is not None else self.response_text
+        prompt_tokens = sum(max(1, len(m.content) // 4) for m in recorded)
+        completion_tokens = max(1, len(content) // 4)
+        total_tokens = prompt_tokens + completion_tokens
+        cost = round(
+            (prompt_tokens / 1_000_000.0) * 0.15 + (completion_tokens / 1_000_000.0) * 0.60,
+            8,
+        )
+        return LLMCompletionResult(
+            content=content,
+            model=self._model_name,
+            finish_reason="stop",
+            usage=LLMUsage(
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+                estimated_cost_usd=cost,
+            ),
+            latency_ms=1.5,
+        )
+
+
 class FakeReadinessChecker:
     """Deterministic readiness checker for isolated API tests."""
 
@@ -114,6 +166,7 @@ def test_settings(tmp_path: Path) -> Settings:
         jwt_secret_key="test-jwt-secret-key-at-least-32-characters-long",
         storage_local_root=str(tmp_path / "storage"),
         max_upload_size_bytes=1024 * 1024,
+        llm_model="test-llm-model",
         embedding_model="test-multilingual-embed",
         embedding_model_version="v1",
         embedding_dimension=8,
@@ -135,10 +188,17 @@ def fake_embedding_provider() -> FakeEmbeddingProvider:
 
 
 @pytest.fixture
+def fake_llm_provider() -> FakeLLMProvider:
+    """Return a deterministic LLM provider for isolated tests."""
+    return FakeLLMProvider()
+
+
+@pytest.fixture
 async def app(
     test_settings: Settings,
     fake_readiness_checker: FakeReadinessChecker,
     fake_embedding_provider: FakeEmbeddingProvider,
+    fake_llm_provider: FakeLLMProvider,
 ) -> AsyncIterator[FastAPI]:
     """Create an isolated FastAPI app instance and dispose resources after use."""
     application = create_app(
@@ -146,6 +206,7 @@ async def app(
         readiness_checker=fake_readiness_checker,
         storage_backend=LocalStorageBackend(test_settings.storage_local_root),
         embedding_provider=fake_embedding_provider,
+        llm_provider=fake_llm_provider,
     )
     try:
         yield application
@@ -190,6 +251,7 @@ async def db_app(
     db_session_factory: async_sessionmaker[AsyncSession],
     fake_readiness_checker: FakeReadinessChecker,
     fake_embedding_provider: FakeEmbeddingProvider,
+    fake_llm_provider: FakeLLMProvider,
 ) -> AsyncIterator[FastAPI]:
     """Create a FastAPI app wired to an isolated rolled-back PostgreSQL transaction."""
     live_settings = Settings(
@@ -200,6 +262,7 @@ async def db_app(
         jwt_secret_key="test-jwt-secret-key-at-least-32-characters-long",
         storage_local_root=str(tmp_path / "storage"),
         max_upload_size_bytes=1024 * 1024,
+        llm_model="test-llm-model",
         embedding_model="test-multilingual-embed",
         embedding_model_version="v1",
         embedding_dimension=8,
@@ -209,6 +272,7 @@ async def db_app(
         readiness_checker=fake_readiness_checker,
         storage_backend=LocalStorageBackend(live_settings.storage_local_root),
         embedding_provider=fake_embedding_provider,
+        llm_provider=fake_llm_provider,
     )
 
     async def _override_db_session() -> AsyncIterator[AsyncSession]:
