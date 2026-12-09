@@ -1,9 +1,10 @@
-"""ORM models for organizations, users, and memberships."""
+"""ORM models for organizations, users, memberships, and audit logs."""
 
 import uuid
+from typing import Any
 
-from sqlalchemy import Boolean, CheckConstraint, ForeignKey, String, UniqueConstraint, text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, String, UniqueConstraint, text
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.auth.roles import OrganizationRole
@@ -88,3 +89,29 @@ class Membership(TenantEntity):
     def role_enum(self) -> OrganizationRole:
         """Return the membership role as a typed OrganizationRole enum."""
         return OrganizationRole(self.role)
+
+
+class AuditLog(TenantEntity):
+    """Content-free, tenant-isolated audit trail for security and state changes."""
+
+    __tablename__ = "audit_logs"
+    __table_args__ = (
+        Index("ix_audit_logs_org_created_at", "organization_id", "created_at"),
+    )
+
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    action: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    resource_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    resource_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    details: Mapped[dict[str, Any]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'::jsonb"),
+    )

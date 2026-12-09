@@ -2,12 +2,11 @@
 
 import uuid
 
-from sqlalchemy import select
-
 from app.auth.roles import ROLE_PERMISSIONS, OrganizationRole, Permission, has_permission
 from app.db.base import Base
 from app.db.models import Membership, Organization, User
 from app.db.tenant import TenantContext, scope_query_to_tenant
+from sqlalchemy import select
 
 
 def test_role_permission_matrix_enforces_least_privilege() -> None:

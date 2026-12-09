@@ -11,6 +11,8 @@ from app import __version__
 from app.api.middleware import RequestContextMiddleware
 from app.api.routes.auth import router as auth_router
 from app.api.routes.health import router as health_router
+from app.api.routes.organizations import router as organizations_router
+from app.api.routes.users import router as users_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
@@ -75,6 +77,8 @@ def create_app(
     register_exception_handlers(application)
     application.include_router(health_router)
     application.include_router(auth_router, prefix=resolved_settings.api_v1_prefix)
+    application.include_router(users_router, prefix=resolved_settings.api_v1_prefix)
+    application.include_router(organizations_router, prefix=resolved_settings.api_v1_prefix)
 
     return application
 

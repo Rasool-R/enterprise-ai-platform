@@ -2,10 +2,11 @@
 
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.auth.roles import OrganizationRole
 from app.db.repository import TenantScopedRepository
 from app.db.tenant import TenantContext
 from app.tenants.models import Membership, Organization
@@ -64,3 +65,13 @@ class MembershipRepository(TenantScopedRepository[Membership]):
         )
         result = await self._session.scalars(stmt)
         return list(result.all())
+
+    async def count_active_owners(self) -> int:
+        """Count active OWNER memberships in the current organization."""
+        stmt = select(func.count(Membership.id)).where(
+            Membership.organization_id == self._tenant.organization_id,
+            Membership.role == OrganizationRole.OWNER.value,
+            Membership.is_active.is_(True),
+        )
+        result = await self._session.scalars(stmt)
+        return int(result.one())
