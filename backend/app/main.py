@@ -13,6 +13,7 @@ from app.api.routes.auth import router as auth_router
 from app.api.routes.documents import router as documents_router
 from app.api.routes.health import router as health_router
 from app.api.routes.organizations import router as organizations_router
+from app.api.routes.rag import router as rag_router
 from app.api.routes.users import router as users_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
@@ -94,6 +95,7 @@ def create_app(
     application.include_router(users_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(organizations_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(documents_router, prefix=resolved_settings.api_v1_prefix)
+    application.include_router(rag_router, prefix=resolved_settings.api_v1_prefix)
 
     return application
 

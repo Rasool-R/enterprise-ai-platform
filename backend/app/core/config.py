@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     embedding_timeout_seconds: float = Field(default=30.0, ge=1.0, le=120.0)
     embedding_cost_per_1m_tokens: float = Field(default=0.02, ge=0.0)
 
+    rag_default_top_k: int = Field(default=5, ge=1, le=20)
+    rag_max_top_k: int = Field(default=20, ge=1, le=50)
+    rag_min_similarity_score: float = Field(default=0.25, ge=-1.0, le=1.0)
+
     log_level: LogLevel = "INFO"
     log_format: LogFormat = "json"
 
@@ -109,6 +113,8 @@ class Settings(BaseSettings):
             raise ValueError("Production DATABASE_URL cannot use the default local credential.")
         if self.environment == "production" and self.jwt_secret_key == _DEFAULT_DEV_JWT_SECRET:
             raise ValueError("Production JWT_SECRET_KEY cannot use the default local secret.")
+        if self.rag_default_top_k > self.rag_max_top_k:
+            raise ValueError("RAG_DEFAULT_TOP_K cannot exceed RAG_MAX_TOP_K.")
         return self
 
     @property
