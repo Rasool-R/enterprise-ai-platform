@@ -2,8 +2,10 @@
 
 from app.ingestion.models import ChunkEmbedding, Document, DocumentChunk
 from app.tenants.models import AuditLog, Membership, Organization, User
+from app.workflows.models import ApprovalRequest, WorkflowRun
 
 __all__ = [
+    "ApprovalRequest",
     "AuditLog",
     "ChunkEmbedding",
     "Document",
@@ -11,4 +13,5 @@ __all__ = [
     "Membership",
     "Organization",
     "User",
+    "WorkflowRun",
 ]

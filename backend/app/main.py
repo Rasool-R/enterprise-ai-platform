@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
 from app.api.middleware import RequestContextMiddleware
+from app.api.routes.approvals import router as approvals_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.documents import router as documents_router
 from app.api.routes.health import router as health_router
@@ -16,6 +17,7 @@ from app.api.routes.organizations import router as organizations_router
 from app.api.routes.rag import router as rag_router
 from app.api.routes.tools import router as tools_router
 from app.api.routes.users import router as users_router
+from app.api.routes.workflows import router as workflows_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
@@ -103,6 +105,8 @@ def create_app(
     application.include_router(documents_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(rag_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(tools_router, prefix=resolved_settings.api_v1_prefix)
+    application.include_router(workflows_router, prefix=resolved_settings.api_v1_prefix)
+    application.include_router(approvals_router, prefix=resolved_settings.api_v1_prefix)
 
     return application
 

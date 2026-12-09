@@ -13,6 +13,7 @@ dependencies = [
     "email-validator==2.2.0",
     "fastapi==0.115.6",
     "httpx==0.28.1",
+    "langgraph==0.2.67",
     "pgvector==0.3.6",
     "psycopg[binary]==3.2.3",
     "pydantic==2.10.4",
@@ -82,7 +83,18 @@ plugins = ["pydantic.mypy"]
 files = ["app", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["redis", "redis.*", "pymupdf", "pymupdf.*", "fitz", "fitz.*", "pgvector", "pgvector.*"]
+module = [
+    "redis",
+    "redis.*",
+    "pymupdf",
+    "pymupdf.*",
+    "fitz",
+    "fitz.*",
+    "pgvector",
+    "pgvector.*",
+    "langgraph",
+    "langgraph.*",
+]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]
