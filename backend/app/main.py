@@ -14,6 +14,7 @@ from app.api.routes.documents import router as documents_router
 from app.api.routes.health import router as health_router
 from app.api.routes.organizations import router as organizations_router
 from app.api.routes.rag import router as rag_router
+from app.api.routes.tools import router as tools_router
 from app.api.routes.users import router as users_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
@@ -24,6 +25,8 @@ from app.llm.chat import LLMProvider, build_llm_provider
 from app.llm.embeddings import EmbeddingProvider, build_embedding_provider
 from app.storage.base import StorageBackend
 from app.storage.local import LocalStorageBackend
+from app.tools.builtins import default_tool_registry
+from app.tools.registry import ToolRegistry
 
 logger = structlog.get_logger("app.lifecycle")
 
@@ -34,6 +37,7 @@ def create_app(
     storage_backend: StorageBackend | None = None,
     embedding_provider: EmbeddingProvider | None = None,
     llm_provider: LLMProvider | None = None,
+    tool_registry: ToolRegistry | None = None,
 ) -> FastAPI:
     """Build and configure the FastAPI application instance."""
     resolved_settings = settings or get_settings()
@@ -47,6 +51,7 @@ def create_app(
     resolved_storage = storage_backend or LocalStorageBackend(resolved_settings.storage_local_root)
     resolved_embeddings = embedding_provider or build_embedding_provider(resolved_settings)
     resolved_llm = llm_provider or build_llm_provider(resolved_settings)
+    resolved_tools = tool_registry or default_tool_registry()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -74,6 +79,7 @@ def create_app(
     application.state.storage_backend = resolved_storage
     application.state.embedding_provider = resolved_embeddings
     application.state.llm_provider = resolved_llm
+    application.state.tool_registry = resolved_tools
     application.state.readiness_checker = readiness_checker or DefaultReadinessChecker(
         database_url=resolved_settings.database_url,
         redis_url=resolved_settings.redis_url,
@@ -96,6 +102,7 @@ def create_app(
     application.include_router(organizations_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(documents_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(rag_router, prefix=resolved_settings.api_v1_prefix)
+    application.include_router(tools_router, prefix=resolved_settings.api_v1_prefix)
 
     return application
 
