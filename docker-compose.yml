@@ -100,6 +100,21 @@ services:
       start_period: 10s
     mem_limit: 512m
 
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}
+    container_name: enterprise-ai-frontend
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-5173}:80"
+    mem_limit: 128m
+
   prometheus:
     image: prom/prometheus:v3.0.1
     container_name: enterprise-ai-prometheus

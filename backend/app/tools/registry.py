@@ -57,7 +57,6 @@ class ToolRegistry:
                 visible.append(tool)
         return visible
 
-
     def list_mcp_schemas(self, *, tenant: TenantContext | None = None) -> list[dict[str, Any]]:
         """Return MCP-compatible tool descriptors for discovery endpoints."""
         return [tool.to_mcp_schema() for tool in self.list_tools(tenant=tenant)]

@@ -1,18 +1,33 @@
-import { FileText, Languages, LayoutDashboard, LogOut, ShieldCheck } from "lucide-react";
+import {
+  CheckSquare,
+  FileText,
+  GitBranch,
+  Languages,
+  LayoutDashboard,
+  LogOut,
+  MessageSquareText,
+  Settings,
+  ShieldCheck,
+} from "lucide-react";
 import { Link, Outlet, useLocation } from "react-router-dom";
 
 import { useAuth } from "../context/AuthContext";
 import { useDirection } from "../context/DirectionContext";
 
-const NAV_ITEMS = [
-  { to: "/", label: "Dashboard", icon: LayoutDashboard },
-  { to: "/documents", label: "Documents", icon: FileText },
-];
-
 export function Layout() {
   const { session, logout } = useAuth();
   const { direction, toggleDirection } = useDirection();
   const location = useLocation();
+  const role = session?.organization.role;
+
+  const navItems = [
+    { to: "/", label: "Dashboard", icon: LayoutDashboard },
+    { to: "/documents", label: "Documents", icon: FileText },
+    { to: "/chat", label: "Knowledge Chat", icon: MessageSquareText },
+    { to: "/workflows", label: "Workflows", icon: GitBranch },
+    ...(role !== "viewer" ? [{ to: "/approvals", label: "Approvals", icon: CheckSquare }] : []),
+    { to: "/settings", label: "Settings", icon: Settings },
+  ];
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-slate-50">
@@ -28,7 +43,7 @@ export function Layout() {
         </div>
 
         <nav className="flex-1 p-3 space-y-1">
-          {NAV_ITEMS.map(({ to, label, icon: Icon }) => {
+          {navItems.map(({ to, label, icon: Icon }) => {
             const active = location.pathname === to;
             return (
               <Link
@@ -52,7 +67,7 @@ export function Layout() {
             <p className="font-medium truncate">{session?.user.full_name}</p>
             <p className="text-slate-400 truncate">{session?.user.email}</p>
             <span className="inline-block mt-1 px-2 py-0.5 rounded bg-slate-800 text-indigo-300 uppercase tracking-wide text-[10px] font-semibold">
-              {session?.organization.role}
+              {role}
             </span>
           </div>
 

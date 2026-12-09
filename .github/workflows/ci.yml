@@ -1,4 +1,4 @@
-name: Backend CI
+name: Platform CI
 
 on:
   push:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   backend-ci:
-    name: Lint, Type-Check, Migrations, and Tests
+    name: Backend Lint, Type-Check, Migrations, and Tests
     runs-on: ubuntu-latest
 
     services:
@@ -84,4 +84,35 @@ jobs:
 
       - name: Run full pytest suite
         working-directory: backend
-        run: pytest -m ""
+        run: pytest -o addopts="-ra -q"
+
+  frontend-ci:
+    name: Frontend Type-Check, Tests, and Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Type-check TypeScript
+        working-directory: frontend
+        run: npm run typecheck
+
+      - name: Run Vitest unit tests
+        working-directory: frontend
+        run: npm test
+
+      - name: Build production bundle
+        working-directory: frontend
+        run: npm run build

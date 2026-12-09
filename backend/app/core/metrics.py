@@ -118,9 +118,7 @@ class MetricsCollector:
         """Record RAG retrieval quality indicators, latency, tokens, and USD cost."""
         outcome = "grounded" if grounded else "insufficient_evidence"
         self.rag_queries_total.labels(outcome=outcome).inc()
-        self.rag_query_duration_seconds.labels(outcome=outcome).observe(
-            max(0.0, duration_seconds)
-        )
+        self.rag_query_duration_seconds.labels(outcome=outcome).observe(max(0.0, duration_seconds))
         self.rag_retrieved_chunks.observe(max(0, retrieved_count))
 
         self._inc_tokens(model=embedding_model, kind="embedding", amount=embedding_tokens)
