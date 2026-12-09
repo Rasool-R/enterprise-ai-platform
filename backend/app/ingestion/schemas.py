@@ -1,4 +1,4 @@
-"""Pydantic response schemas for document upload and retrieval endpoints."""
+"""Pydantic response schemas for documents, chunks, and deletion operations."""
 
 import uuid
 from datetime import datetime
@@ -28,3 +28,27 @@ class DocumentResponse(BaseModel):
     error_message: str | None
     created_at: datetime
     updated_at: datetime
+
+
+class DocumentChunkResponse(BaseModel):
+    """Verifiable chunk text and citation coordinates returned for inspection."""
+
+    id: uuid.UUID
+    document_id: uuid.UUID
+    chunk_index: int
+    content: str
+    page_number: int
+    section_title: str | None
+    char_start: int
+    char_end: int
+    token_estimate: int
+    language: str
+
+
+class DocumentDeletionResponse(BaseModel):
+    """Confirmation payload returned after complete tenant-scoped document deletion."""
+
+    document_id: uuid.UUID
+    deleted: bool
+    chunks_deleted: int
+    storage_deleted: bool

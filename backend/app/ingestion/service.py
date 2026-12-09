@@ -1,4 +1,4 @@
-"""Document upload, deduplication, and metadata query service."""
+"""Document upload, ingestion execution, chunk listing, and complete deletion service."""
 
 import uuid
 from datetime import UTC, datetime
@@ -10,10 +10,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.exceptions import AppError, NotFoundError
 from app.db.tenant import TenantContext
-from app.ingestion.models import Document, DocumentStage, DocumentStatus
-from app.ingestion.repository import DocumentRepository
-from app.ingestion.schemas import DocumentResponse
+from app.ingestion.models import Document, DocumentChunk, DocumentStage, DocumentStatus
+from app.ingestion.pipeline import IngestionPipeline
+from app.ingestion.repository import DocumentChunkRepository, DocumentRepository
+from app.ingestion.schemas import (
+    DocumentChunkResponse,
+    DocumentDeletionResponse,
+    DocumentResponse,
+)
 from app.ingestion.validation import DocumentType, validate_and_detect_upload
+from app.llm.embeddings import EmbeddingProvider
 from app.storage.base import StorageBackend, build_storage_key
 from app.tenants.audit import AuditService
 
@@ -38,8 +44,23 @@ def _to_document_response(doc: Document) -> DocumentResponse:
     )
 
 
+def _to_chunk_response(chunk: DocumentChunk) -> DocumentChunkResponse:
+    return DocumentChunkResponse(
+        id=chunk.id,
+        document_id=chunk.document_id,
+        chunk_index=chunk.chunk_index,
+        content=chunk.content,
+        page_number=chunk.page_number,
+        section_title=chunk.section_title,
+        char_start=chunk.char_start,
+        char_end=chunk.char_end,
+        token_estimate=chunk.token_estimate,
+        language=chunk.language,
+    )
+
+
 class DocumentService:
-    """Tenant-scoped document upload and lifecycle queries."""
+    """Tenant-scoped document upload, ingestion, inspection, and deletion service."""
 
     def __init__(
         self,
@@ -48,12 +69,15 @@ class DocumentService:
         tenant: TenantContext,
         storage: StorageBackend,
         settings: Settings,
+        embedding_provider: EmbeddingProvider | None = None,
     ) -> None:
         self._session = session
         self._tenant = tenant
         self._storage = storage
         self._settings = settings
+        self._embedding_provider = embedding_provider
         self._repo = DocumentRepository(session=session, tenant=tenant)
+        self._chunk_repo = DocumentChunkRepository(session=session, tenant=tenant)
         self._audit = AuditService(session=session, tenant=tenant)
 
     async def upload_document(
@@ -138,6 +162,23 @@ class DocumentService:
         await self._session.refresh(document)
         return _to_document_response(document)
 
+    async def ingest_document(self, document_id: uuid.UUID) -> DocumentResponse:
+        """Execute extraction, chunking, and pgvector embedding for an uploaded document."""
+        if self._embedding_provider is None:
+            raise AppError(
+                "Embedding provider is not configured on this service.",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                error_code="service_unavailable",
+            )
+        pipeline = IngestionPipeline(
+            session=self._session,
+            tenant=self._tenant,
+            storage=self._storage,
+            embedding_provider=self._embedding_provider,
+        )
+        document = await pipeline.ingest_document(document_id)
+        return _to_document_response(document)
+
     async def list_documents(
         self,
         *,
@@ -159,3 +200,53 @@ class DocumentService:
         if doc is None:
             raise NotFoundError("Document not found.")
         return _to_document_response(doc)
+
+    async def list_document_chunks(
+        self,
+        document_id: uuid.UUID,
+        *,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> list[DocumentChunkResponse]:
+        """Return ordered chunks with citation offsets for a tenant-owned document."""
+        doc = await self._repo.get_by_id(document_id)
+        if doc is None:
+            raise NotFoundError("Document not found.")
+        chunks = await self._chunk_repo.list_for_document(
+            document_id,
+            limit=limit,
+            offset=offset,
+        )
+        return [_to_chunk_response(chunk) for chunk in chunks]
+
+    async def delete_document(self, document_id: uuid.UUID) -> DocumentDeletionResponse:
+        """Completely delete a document, its chunks/embeddings, and raw stored binary."""
+        doc = await self._repo.get_by_id(document_id)
+        if doc is None:
+            raise NotFoundError("Document not found.")
+
+        storage_key = doc.storage_key
+        content_sha256 = doc.content_sha256
+        document_type = doc.document_type
+        chunks_deleted = await self._chunk_repo.count_for_document(document_id)
+
+        await self._session.delete(doc)
+        self._audit.record(
+            action="document.deleted",
+            resource_type="document",
+            resource_id=document_id,
+            details={
+                "document_type": document_type,
+                "content_sha256": content_sha256,
+                "chunks_deleted": chunks_deleted,
+            },
+        )
+        await self._session.commit()
+
+        storage_deleted = self._storage.delete(storage_key)
+        return DocumentDeletionResponse(
+            document_id=document_id,
+            deleted=True,
+            chunks_deleted=chunks_deleted,
+            storage_deleted=storage_deleted,
+        )

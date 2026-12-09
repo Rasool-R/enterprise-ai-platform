@@ -44,10 +44,7 @@ class TenantScopedRepository(Generic[ModelT]):
     async def list_all(self, *, limit: int = 100, offset: int = 0) -> list[ModelT]:
         """List entities belonging to the active tenant."""
         stmt = (
-            self._base_query()
-            .order_by(self._model.created_at.desc())
-            .limit(limit)
-            .offset(offset)
+            self._base_query().order_by(self._model.created_at.desc()).limit(limit).offset(offset)
         )
         result = await self._session.scalars(stmt)
         return list(result.all())

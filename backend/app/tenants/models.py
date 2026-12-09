@@ -95,9 +95,7 @@ class AuditLog(TenantEntity):
     """Content-free, tenant-isolated audit trail for security and state changes."""
 
     __tablename__ = "audit_logs"
-    __table_args__ = (
-        Index("ix_audit_logs_org_created_at", "organization_id", "created_at"),
-    )
+    __table_args__ = (Index("ix_audit_logs_org_created_at", "organization_id", "created_at"),)
 
     actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),

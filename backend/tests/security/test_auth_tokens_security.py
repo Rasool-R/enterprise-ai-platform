@@ -54,9 +54,9 @@ def test_all_non_public_routes_enforce_tenant_authentication(app: FastAPI) -> No
 
     for route in protected_routes:
         calls = _collect_dependency_calls(route.dependant)
-        assert get_tenant_context in calls, (
-            f"Protected route {route.methods} {route.path} is missing get_tenant_context."
-        )
+        assert (
+            get_tenant_context in calls
+        ), f"Protected route {route.methods} {route.path} is missing get_tenant_context."
 
 
 async def test_protected_endpoints_reject_missing_and_malformed_auth_headers(

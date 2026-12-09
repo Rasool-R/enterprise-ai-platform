@@ -1,14 +1,17 @@
 """Shared pytest fixtures for backend tests."""
 
 import asyncio
+import hashlib
+import math
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 
 import pytest
 from app.core.config import Settings
 from app.core.readiness import DependencyCheck, ReadinessReport
 from app.db.session import create_db_engine, get_db_session
+from app.llm.embeddings import EmbeddingBatchResult
 from app.main import create_app
 from app.storage.local import LocalStorageBackend
 from fastapi import FastAPI
@@ -17,6 +20,51 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+
+class FakeEmbeddingProvider:
+    """Deterministic unit-norm embedding provider for offline unit and DB tests."""
+
+    def __init__(
+        self,
+        *,
+        model_name: str = "test-multilingual-embed",
+        model_version: str = "v1",
+        dimension: int = 8,
+    ) -> None:
+        self._model_name = model_name
+        self._model_version = model_version
+        self._dimension = dimension
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    @property
+    def model_version(self) -> str:
+        return self._model_version
+
+    @property
+    def dimension(self) -> int:
+        return self._dimension
+
+    async def embed_texts(self, texts: Sequence[str]) -> EmbeddingBatchResult:
+        vectors: list[tuple[float, ...]] = []
+        total_tokens = 0
+        for text in texts:
+            digest = hashlib.sha256(f"{self._model_name}:{text}".encode()).digest()
+            raw = [((digest[i % len(digest)] / 255.0) * 2.0) - 1.0 for i in range(self._dimension)]
+            norm = math.sqrt(sum(v * v for v in raw)) or 1.0
+            vectors.append(tuple(round(v / norm, 6) for v in raw))
+            total_tokens += max(1, len(text) // 4)
+        return EmbeddingBatchResult(
+            vectors=tuple(vectors),
+            model_name=self._model_name,
+            model_version=self._model_version,
+            dimension=self._dimension,
+            prompt_tokens=total_tokens,
+            estimated_cost_usd=round((total_tokens / 1_000_000.0) * 0.02, 8),
+        )
 
 
 class FakeReadinessChecker:
@@ -66,6 +114,9 @@ def test_settings(tmp_path: Path) -> Settings:
         jwt_secret_key="test-jwt-secret-key-at-least-32-characters-long",
         storage_local_root=str(tmp_path / "storage"),
         max_upload_size_bytes=1024 * 1024,
+        embedding_model="test-multilingual-embed",
+        embedding_model_version="v1",
+        embedding_dimension=8,
         database_url="postgresql+psycopg://test_user:test_pass@localhost:5432/test_db",
         redis_url="redis://localhost:6379/0",
     )
@@ -78,15 +129,23 @@ def fake_readiness_checker() -> FakeReadinessChecker:
 
 
 @pytest.fixture
+def fake_embedding_provider() -> FakeEmbeddingProvider:
+    """Return a deterministic embedding provider for isolated tests."""
+    return FakeEmbeddingProvider()
+
+
+@pytest.fixture
 async def app(
     test_settings: Settings,
     fake_readiness_checker: FakeReadinessChecker,
+    fake_embedding_provider: FakeEmbeddingProvider,
 ) -> AsyncIterator[FastAPI]:
     """Create an isolated FastAPI app instance and dispose resources after use."""
     application = create_app(
         settings=test_settings,
         readiness_checker=fake_readiness_checker,
         storage_backend=LocalStorageBackend(test_settings.storage_local_root),
+        embedding_provider=fake_embedding_provider,
     )
     try:
         yield application
@@ -130,6 +189,7 @@ async def db_app(
     tmp_path: Path,
     db_session_factory: async_sessionmaker[AsyncSession],
     fake_readiness_checker: FakeReadinessChecker,
+    fake_embedding_provider: FakeEmbeddingProvider,
 ) -> AsyncIterator[FastAPI]:
     """Create a FastAPI app wired to an isolated rolled-back PostgreSQL transaction."""
     live_settings = Settings(
@@ -140,11 +200,15 @@ async def db_app(
         jwt_secret_key="test-jwt-secret-key-at-least-32-characters-long",
         storage_local_root=str(tmp_path / "storage"),
         max_upload_size_bytes=1024 * 1024,
+        embedding_model="test-multilingual-embed",
+        embedding_model_version="v1",
+        embedding_dimension=8,
     )
     application = create_app(
         settings=live_settings,
         readiness_checker=fake_readiness_checker,
         storage_backend=LocalStorageBackend(live_settings.storage_local_root),
+        embedding_provider=fake_embedding_provider,
     )
 
     async def _override_db_session() -> AsyncIterator[AsyncSession]:

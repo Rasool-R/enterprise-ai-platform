@@ -1,10 +1,13 @@
-"""Tenant-scoped repository for Document records."""
+"""Tenant-scoped repositories for documents, chunks, and vector embeddings."""
 
+import uuid
+
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.repository import TenantScopedRepository
 from app.db.tenant import TenantContext
-from app.ingestion.models import Document, DocumentStatus
+from app.ingestion.models import ChunkEmbedding, Document, DocumentChunk, DocumentStatus
 
 
 class DocumentRepository(TenantScopedRepository[Document]):
@@ -33,3 +36,111 @@ class DocumentRepository(TenantScopedRepository[Document]):
         stmt = stmt.order_by(Document.created_at.desc()).limit(limit).offset(offset)
         result = await self._session.scalars(stmt)
         return list(result.all())
+
+
+class DocumentChunkRepository(TenantScopedRepository[DocumentChunk]):
+    """Tenant-scoped repository for document chunks."""
+
+    def __init__(self, session: AsyncSession, tenant: TenantContext) -> None:
+        super().__init__(session=session, tenant=tenant, model=DocumentChunk)
+
+    async def list_for_document(
+        self,
+        document_id: uuid.UUID,
+        *,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> list[DocumentChunk]:
+        """List chunks belonging to one document in reading order."""
+        stmt = (
+            self._base_query()
+            .where(DocumentChunk.document_id == document_id)
+            .order_by(DocumentChunk.chunk_index.asc())
+            .limit(limit)
+            .offset(offset)
+        )
+        result = await self._session.scalars(stmt)
+        return list(result.all())
+
+    async def count_for_document(self, document_id: uuid.UUID) -> int:
+        """Count persisted chunks for one document within the active tenant."""
+        stmt = select(func.count(DocumentChunk.id)).where(
+            DocumentChunk.organization_id == self._tenant.organization_id,
+            DocumentChunk.document_id == document_id,
+        )
+        result = await self._session.scalars(stmt)
+        return int(result.one())
+
+    async def delete_for_document(self, document_id: uuid.UUID) -> None:
+        """Remove all chunks (and cascaded embeddings) for a document within the tenant."""
+        stmt = delete(DocumentChunk).where(
+            DocumentChunk.organization_id == self._tenant.organization_id,
+            DocumentChunk.document_id == document_id,
+        )
+        await self._session.execute(stmt)
+
+
+class ChunkEmbeddingRepository(TenantScopedRepository[ChunkEmbedding]):
+    """Tenant-scoped repository for chunk vector embeddings and zero-downtime cutovers."""
+
+    def __init__(self, session: AsyncSession, tenant: TenantContext) -> None:
+        super().__init__(session=session, tenant=tenant, model=ChunkEmbedding)
+
+    async def list_for_document(
+        self,
+        document_id: uuid.UUID,
+        *,
+        active_only: bool = True,
+    ) -> list[ChunkEmbedding]:
+        """List embeddings for one document within the active tenant."""
+        stmt = self._base_query().where(ChunkEmbedding.document_id == document_id)
+        if active_only:
+            stmt = stmt.where(ChunkEmbedding.is_active.is_(True))
+        result = await self._session.scalars(stmt)
+        return list(result.all())
+
+    async def delete_for_document_model(
+        self,
+        document_id: uuid.UUID,
+        *,
+        model_name: str,
+        model_version: str,
+    ) -> None:
+        """Delete embeddings for one specific (document, model, version) combination."""
+        stmt = delete(ChunkEmbedding).where(
+            ChunkEmbedding.organization_id == self._tenant.organization_id,
+            ChunkEmbedding.document_id == document_id,
+            ChunkEmbedding.embedding_model == model_name,
+            ChunkEmbedding.embedding_version == model_version,
+        )
+        await self._session.execute(stmt)
+
+    async def activate_model_for_document(
+        self,
+        document_id: uuid.UUID,
+        *,
+        model_name: str,
+        model_version: str,
+    ) -> None:
+        """Atomically switch active embeddings for a document to the target model/version."""
+        deactivate_stmt = (
+            update(ChunkEmbedding)
+            .where(
+                ChunkEmbedding.organization_id == self._tenant.organization_id,
+                ChunkEmbedding.document_id == document_id,
+                ChunkEmbedding.is_active.is_(True),
+            )
+            .values(is_active=False)
+        )
+        activate_stmt = (
+            update(ChunkEmbedding)
+            .where(
+                ChunkEmbedding.organization_id == self._tenant.organization_id,
+                ChunkEmbedding.document_id == document_id,
+                ChunkEmbedding.embedding_model == model_name,
+                ChunkEmbedding.embedding_version == model_version,
+            )
+            .values(is_active=True)
+        )
+        await self._session.execute(deactivate_stmt)
+        await self._session.execute(activate_stmt)

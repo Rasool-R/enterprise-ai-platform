@@ -26,11 +26,7 @@ async def get_tenant_context(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> TenantContext:
     """Authenticate Bearer JWT, verify active DB membership, and bind RLS context."""
-    if (
-        credentials is None
-        or credentials.scheme.lower() != "bearer"
-        or not credentials.credentials
-    ):
+    if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:
         raise UnauthorizedError("Authentication token is required.")
 
     settings: Settings = request.app.state.settings

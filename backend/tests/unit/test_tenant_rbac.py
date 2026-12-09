@@ -135,8 +135,7 @@ async def test_db_role_overrides_stale_jwt_role_and_sets_rls_guc(
         assert me.status_code == 200
         assert me.json()["role"] == OrganizationRole.VIEWER.value
         assert any(
-            "set_config('app.current_organization_id'" in sql
-            and params == {"org_id": str(org_id)}
+            "set_config('app.current_organization_id'" in sql and params == {"org_id": str(org_id)}
             for sql, params in fake_session.executed
         )
 

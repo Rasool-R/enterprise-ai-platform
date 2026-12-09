@@ -199,8 +199,10 @@ class TenantService:
         ):
             raise ForbiddenError("Only an organization owner can modify or assign owner roles.")
 
-        removing_owner = current_role == OrganizationRole.OWNER and membership.is_active and (
-            new_role != OrganizationRole.OWNER or not new_active
+        removing_owner = (
+            current_role == OrganizationRole.OWNER
+            and membership.is_active
+            and (new_role != OrganizationRole.OWNER or not new_active)
         )
         if removing_owner:
             active_owners = await self._member_repo.count_active_owners()

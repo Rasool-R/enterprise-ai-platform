@@ -82,7 +82,7 @@ plugins = ["pydantic.mypy"]
 files = ["app", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["redis", "redis.*", "pymupdf", "pymupdf.*", "fitz", "fitz.*"]
+module = ["redis", "redis.*", "pymupdf", "pymupdf.*", "fitz", "fitz.*", "pgvector", "pgvector.*"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]

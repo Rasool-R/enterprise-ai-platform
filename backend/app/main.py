@@ -19,6 +19,7 @@ from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.readiness import DefaultReadinessChecker, ReadinessChecker
 from app.db.session import create_db_engine, create_session_factory
+from app.llm.embeddings import EmbeddingProvider, build_embedding_provider
 from app.storage.base import StorageBackend
 from app.storage.local import LocalStorageBackend
 
@@ -29,6 +30,7 @@ def create_app(
     settings: Settings | None = None,
     readiness_checker: ReadinessChecker | None = None,
     storage_backend: StorageBackend | None = None,
+    embedding_provider: EmbeddingProvider | None = None,
 ) -> FastAPI:
     """Build and configure the FastAPI application instance."""
     resolved_settings = settings or get_settings()
@@ -39,9 +41,8 @@ def create_app(
 
     db_engine = create_db_engine(resolved_settings)
     session_factory = create_session_factory(db_engine)
-    resolved_storage = storage_backend or LocalStorageBackend(
-        resolved_settings.storage_local_root
-    )
+    resolved_storage = storage_backend or LocalStorageBackend(resolved_settings.storage_local_root)
+    resolved_embeddings = embedding_provider or build_embedding_provider(resolved_settings)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -67,6 +68,7 @@ def create_app(
     application.state.db_engine = db_engine
     application.state.session_factory = session_factory
     application.state.storage_backend = resolved_storage
+    application.state.embedding_provider = resolved_embeddings
     application.state.readiness_checker = readiness_checker or DefaultReadinessChecker(
         database_url=resolved_settings.database_url,
         redis_url=resolved_settings.redis_url,

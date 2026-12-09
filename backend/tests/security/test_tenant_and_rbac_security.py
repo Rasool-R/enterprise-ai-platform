@@ -127,9 +127,7 @@ async def test_cross_tenant_isolation_and_forged_org_claim_rejection(
     audits_a = await db_client.get("/api/v1/organizations/current/audit-logs", headers=headers_a)
     assert audits_a.status_code == 200
     assert len(audits_a.json()) >= 1
-    assert all(
-        entry["organization_id"] == org_a["organization"]["id"] for entry in audits_a.json()
-    )
+    assert all(entry["organization_id"] == org_a["organization"]["id"] for entry in audits_a.json())
 
     # Tenant A cannot mutate Tenant B's membership by UUID.
     cross_patch = await db_client.patch(
@@ -203,14 +201,18 @@ async def test_postgresql_rls_enforces_audit_log_isolation_at_database_layer(
 
             await apply_rls_tenant_context(session, org_a_id)
             rows_a = (
-                await session.execute(text("SELECT DISTINCT organization_id FROM audit_logs"))
-            ).scalars().all()
+                (await session.execute(text("SELECT DISTINCT organization_id FROM audit_logs")))
+                .scalars()
+                .all()
+            )
             assert [uuid.UUID(str(val)) for val in rows_a] == [org_a_id]
 
             await apply_rls_tenant_context(session, org_b_id)
             rows_b = (
-                await session.execute(text("SELECT DISTINCT organization_id FROM audit_logs"))
-            ).scalars().all()
+                (await session.execute(text("SELECT DISTINCT organization_id FROM audit_logs")))
+                .scalars()
+                .all()
+            )
             assert [uuid.UUID(str(val)) for val in rows_b] == [org_b_id]
         finally:
             await session.execute(text("RESET ROLE"))
@@ -266,7 +268,9 @@ async def test_rbac_blocks_privilege_escalation_across_roles(db_client: AsyncCli
     admin_h = {"Authorization": f"Bearer {admin_tok}"}
 
     # Viewer restrictions
-    assert (await db_client.get("/api/v1/organizations/current", headers=viewer_h)).status_code==200
+    assert (
+        await db_client.get("/api/v1/organizations/current", headers=viewer_h)
+    ).status_code == 200
     assert (
         await db_client.patch(
             "/api/v1/organizations/current",

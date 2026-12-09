@@ -2,7 +2,6 @@
 
 import pymupdf
 import pytest
-
 from app.core.exceptions import AppError
 from app.ingestion.chunker import StructurePreservingChunker
 from app.ingestion.extractors import (

@@ -25,12 +25,8 @@ class DocumentType(StrEnum):
 
 DOCUMENT_MIME_TYPES: dict[DocumentType, str] = {
     DocumentType.PDF: "application/pdf",
-    DocumentType.DOCX: (
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    ),
-    DocumentType.XLSX: (
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    ),
+    DocumentType.DOCX: ("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    DocumentType.XLSX: ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
     DocumentType.CSV: "text/csv",
     DocumentType.TXT: "text/plain",
 }

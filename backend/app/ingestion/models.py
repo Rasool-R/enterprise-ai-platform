@@ -1,14 +1,17 @@
-"""ORM model for tenant-scoped uploaded documents and stage status tracking."""
+"""ORM models for tenant-scoped documents, chunks, and pgvector embeddings."""
 
 import uuid
 from enum import StrEnum
 from typing import Any
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -99,3 +102,71 @@ class Document(TenantEntity):
         server_default=text("'{}'::jsonb"),
     )
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class DocumentChunk(TenantEntity):
+    """Structure-preserving text chunk with exact citation coordinates."""
+
+    __tablename__ = "document_chunks"
+    __table_args__ = (
+        UniqueConstraint("document_id", "chunk_index", name="uq_document_chunks_doc_idx"),
+        Index("ix_document_chunks_org_doc", "organization_id", "document_id"),
+    )
+
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    page_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    section_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    char_start: Mapped[int] = mapped_column(Integer, nullable=False)
+    char_end: Mapped[int] = mapped_column(Integer, nullable=False)
+    token_estimate: Mapped[int] = mapped_column(Integer, nullable=False)
+    language: Mapped[str] = mapped_column(String(16), nullable=False)
+
+
+class ChunkEmbedding(TenantEntity):
+    """Dense vector embedding with model provenance enabling zero-downtime re-embedding."""
+
+    __tablename__ = "chunk_embeddings"
+    __table_args__ = (
+        UniqueConstraint(
+            "chunk_id",
+            "embedding_model",
+            "embedding_version",
+            name="uq_chunk_embeddings_chunk_model_ver",
+        ),
+        Index(
+            "ix_chunk_embeddings_org_active_model",
+            "organization_id",
+            "is_active",
+            "embedding_model",
+        ),
+    )
+
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    chunk_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("document_chunks.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    embedding_model: Mapped[str] = mapped_column(String(128), nullable=False)
+    embedding_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    embedding_dim: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default=text("true"),
+    )
+    embedding: Mapped[list[float]] = mapped_column(Vector(), nullable=False)

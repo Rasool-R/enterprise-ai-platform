@@ -44,6 +44,19 @@ class Settings(BaseSettings):
         le=100 * 1024 * 1024,
     )
 
+    llm_api_base_url: str = Field(default="https://api.openai.com/v1", min_length=1)
+    llm_api_key: str = ""
+    llm_model: str = Field(default="gpt-4o-mini", min_length=1)
+
+    embedding_api_base_url: str = ""
+    embedding_api_key: str = ""
+    embedding_model: str = Field(default="text-embedding-3-small", min_length=1)
+    embedding_model_version: str = Field(default="v1", min_length=1)
+    embedding_dimension: int = Field(default=1536, ge=4, le=8192)
+    embedding_batch_size: int = Field(default=64, ge=1, le=512)
+    embedding_timeout_seconds: float = Field(default=30.0, ge=1.0, le=120.0)
+    embedding_cost_per_1m_tokens: float = Field(default=0.02, ge=0.0)
+
     log_level: LogLevel = "INFO"
     log_format: LogFormat = "json"
 
@@ -97,6 +110,16 @@ class Settings(BaseSettings):
     def cors_origin_list(self) -> list[str]:
         """Return configured CORS origins as a normalized list."""
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def resolved_embedding_api_base_url(self) -> str:
+        """Return embedding API base URL, falling back to the primary LLM base URL."""
+        return (self.embedding_api_base_url or self.llm_api_base_url).rstrip("/")
+
+    @property
+    def resolved_embedding_api_key(self) -> str:
+        """Return embedding API key, falling back to the primary LLM API key."""
+        return self.embedding_api_key or self.llm_api_key
 
 
 @lru_cache(maxsize=1)
