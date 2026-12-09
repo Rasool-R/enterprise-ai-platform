@@ -13,6 +13,7 @@ from app.api.routes.approvals import router as approvals_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.documents import router as documents_router
 from app.api.routes.health import router as health_router
+from app.api.routes.metrics import router as metrics_router
 from app.api.routes.organizations import router as organizations_router
 from app.api.routes.rag import router as rag_router
 from app.api.routes.tools import router as tools_router
@@ -21,6 +22,7 @@ from app.api.routes.workflows import router as workflows_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
+from app.core.metrics import MetricsCollector
 from app.core.readiness import DefaultReadinessChecker, ReadinessChecker
 from app.db.session import create_db_engine, create_session_factory
 from app.llm.chat import LLMProvider, build_llm_provider
@@ -40,6 +42,7 @@ def create_app(
     embedding_provider: EmbeddingProvider | None = None,
     llm_provider: LLMProvider | None = None,
     tool_registry: ToolRegistry | None = None,
+    metrics: MetricsCollector | None = None,
 ) -> FastAPI:
     """Build and configure the FastAPI application instance."""
     resolved_settings = settings or get_settings()
@@ -48,12 +51,13 @@ def create_app(
         log_format=resolved_settings.log_format,
     )
 
+    resolved_metrics = metrics or MetricsCollector()
     db_engine = create_db_engine(resolved_settings)
     session_factory = create_session_factory(db_engine)
     resolved_storage = storage_backend or LocalStorageBackend(resolved_settings.storage_local_root)
     resolved_embeddings = embedding_provider or build_embedding_provider(resolved_settings)
     resolved_llm = llm_provider or build_llm_provider(resolved_settings)
-    resolved_tools = tool_registry or default_tool_registry()
+    resolved_tools = tool_registry or default_tool_registry(metrics=resolved_metrics)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -76,6 +80,7 @@ def create_app(
         lifespan=lifespan,
     )
     application.state.settings = resolved_settings
+    application.state.metrics = resolved_metrics
     application.state.db_engine = db_engine
     application.state.session_factory = session_factory
     application.state.storage_backend = resolved_storage
@@ -99,6 +104,7 @@ def create_app(
 
     register_exception_handlers(application)
     application.include_router(health_router)
+    application.include_router(metrics_router)
     application.include_router(auth_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(users_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(organizations_router, prefix=resolved_settings.api_v1_prefix)

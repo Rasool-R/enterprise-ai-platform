@@ -19,6 +19,7 @@ _PUBLIC_PATHS: frozenset[str] = frozenset(
     {
         "/health",
         "/ready",
+        "/metrics",
         "/api/v1/auth/register",
         "/api/v1/auth/login",
         "/api/v1/auth/refresh",

@@ -5,6 +5,7 @@ import time
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
+from app.core.metrics import MetricsCollector
 from app.db.tenant import TenantContext
 from app.ingestion.normalizer import detect_language, normalize_text
 from app.llm.chat import LLMProvider
@@ -56,6 +57,7 @@ class RagService:
         embedding_provider: EmbeddingProvider,
         llm_provider: LLMProvider,
         retriever: ChunkRetriever | None = None,
+        metrics: MetricsCollector | None = None,
     ) -> None:
         self._session = session
         self._tenant = tenant
@@ -63,6 +65,7 @@ class RagService:
         self._embeddings = embedding_provider
         self._llm = llm_provider
         self._retriever = retriever or PgVectorDenseRetriever(session=session, tenant=tenant)
+        self._metrics = metrics
         self._audit = AuditService(session=session, tenant=tenant)
 
     async def query(self, request: RagQueryRequest) -> RagQueryResponse:
@@ -95,7 +98,8 @@ class RagService:
         )
 
         if not retrieved:
-            latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+            duration_seconds = time.perf_counter() - started
+            latency_ms = round(duration_seconds * 1000.0, 2)
             usage = RagUsageSummary(
                 embedding_tokens=embed_result.prompt_tokens,
                 prompt_tokens=0,
@@ -103,6 +107,18 @@ class RagService:
                 total_tokens=embed_result.prompt_tokens,
                 estimated_cost_usd=embed_result.estimated_cost_usd,
             )
+            if self._metrics is not None:
+                self._metrics.record_rag_query(
+                    grounded=False,
+                    retrieved_count=0,
+                    duration_seconds=duration_seconds,
+                    embedding_model=embed_result.model_name,
+                    llm_model=None,
+                    embedding_tokens=usage.embedding_tokens,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    estimated_cost_usd=usage.estimated_cost_usd,
+                )
             await self._record_audit(
                 retrieved_count=0,
                 cited_count=0,
@@ -153,7 +169,8 @@ class RagService:
             insufficient_evidence = False
             citations = [_to_citation(idx, retrieved[idx - 1]) for idx in cited_indices]
 
-        latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        duration_seconds = time.perf_counter() - started
+        latency_ms = round(duration_seconds * 1000.0, 2)
         total_cost = round(
             embed_result.estimated_cost_usd + completion.usage.estimated_cost_usd,
             8,
@@ -165,6 +182,18 @@ class RagService:
             total_tokens=embed_result.prompt_tokens + completion.usage.total_tokens,
             estimated_cost_usd=total_cost,
         )
+        if self._metrics is not None:
+            self._metrics.record_rag_query(
+                grounded=grounded,
+                retrieved_count=len(retrieved),
+                duration_seconds=duration_seconds,
+                embedding_model=embed_result.model_name,
+                llm_model=completion.model,
+                embedding_tokens=usage.embedding_tokens,
+                prompt_tokens=usage.prompt_tokens,
+                completion_tokens=usage.completion_tokens,
+                estimated_cost_usd=usage.estimated_cost_usd,
+            )
         await self._record_audit(
             retrieved_count=len(retrieved),
             cited_count=len(citations),

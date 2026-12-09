@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import require_permission
 from app.auth.roles import Permission
 from app.core.config import Settings
+from app.core.metrics import MetricsCollector
 from app.db.session import get_db_session
 from app.db.tenant import TenantContext
 from app.llm.chat import LLMProvider
@@ -32,6 +33,7 @@ def _build_workflow_service(
     llm_provider: LLMProvider = request.app.state.llm_provider
     storage: StorageBackend = request.app.state.storage_backend
     tool_registry: ToolRegistry = request.app.state.tool_registry
+    metrics: MetricsCollector = request.app.state.metrics
     return WorkflowService(
         session=session,
         tenant=tenant,
@@ -40,6 +42,7 @@ def _build_workflow_service(
         llm_provider=llm_provider,
         storage=storage,
         tool_registry=tool_registry,
+        metrics=metrics,
     )
 
 

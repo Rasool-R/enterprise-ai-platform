@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from app.auth.roles import Permission
 from app.core.exceptions import AppError, ForbiddenError, NotFoundError
+from app.core.metrics import MetricsCollector
 from app.db.tenant import TenantContext
 from app.tools.base import BaseTool, ToolExecutionContext, ToolResult
 
@@ -17,8 +18,14 @@ logger = structlog.get_logger("app.tools.registry")
 class ToolRegistry:
     """Stores registered tools and mediates every validated, permission-checked invocation."""
 
-    def __init__(self, tools: list[BaseTool[Any]] | None = None) -> None:
+    def __init__(
+        self,
+        tools: list[BaseTool[Any]] | None = None,
+        *,
+        metrics: MetricsCollector | None = None,
+    ) -> None:
         self._tools: dict[str, BaseTool[Any]] = {}
+        self._metrics = metrics
         if tools:
             for tool in tools:
                 self.register(tool)
@@ -44,11 +51,12 @@ class ToolRegistry:
 
         visible: list[BaseTool[Any]] = []
         for tool in ordered:
-            if tenant.has_permission(tool.required_permission) \
-            or tool.requires_approval \
-            and tenant.has_permission(Permission.WORKFLOWS_RUN):
+            if tenant.has_permission(tool.required_permission) or (
+                tool.requires_approval and tenant.has_permission(Permission.WORKFLOWS_RUN)
+            ):
                 visible.append(tool)
         return visible
+
 
     def list_mcp_schemas(self, *, tenant: TenantContext | None = None) -> list[dict[str, Any]]:
         """Return MCP-compatible tool descriptors for discovery endpoints."""
@@ -70,6 +78,8 @@ class ToolRegistry:
         try:
             validated = tool.input_model.model_validate(raw_arguments)
         except ValidationError as exc:
+            if self._metrics is not None:
+                self._metrics.record_tool_execution(tool_name=name, outcome="invalid_arguments")
             raise AppError(
                 f"Invalid arguments for tool '{name}'.",
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -85,7 +95,11 @@ class ToolRegistry:
                 tool.required_permission
             ) or ctx.tenant.has_permission(Permission.WORKFLOWS_RUN)
             if not can_propose:
+                if self._metrics is not None:
+                    self._metrics.record_tool_execution(tool_name=name, outcome="forbidden")
                 raise ForbiddenError(f"Missing permission to propose approval-gated tool '{name}'.")
+            if self._metrics is not None:
+                self._metrics.record_tool_execution(tool_name=name, outcome="requires_approval")
             logger.info(
                 "tool_execution_requires_approval",
                 tool_name=name,
@@ -100,12 +114,16 @@ class ToolRegistry:
             )
 
         if not ctx.tenant.has_permission(tool.required_permission):
+            if self._metrics is not None:
+                self._metrics.record_tool_execution(tool_name=name, outcome="forbidden")
             raise ForbiddenError(
                 f"Missing required permission '{tool.required_permission.value}' "
                 f"for tool '{name}'."
             )
 
         output = await tool.run(validated, ctx)
+        if self._metrics is not None:
+            self._metrics.record_tool_execution(tool_name=name, outcome="succeeded")
         logger.info(
             "tool_execution_succeeded",
             tool_name=name,

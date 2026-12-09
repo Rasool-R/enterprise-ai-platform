@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.exceptions import ConflictError, NotFoundError
+from app.core.metrics import MetricsCollector
 from app.db.tenant import TenantContext
 from app.llm.chat import LLMProvider
 from app.llm.embeddings import EmbeddingProvider
@@ -98,6 +99,7 @@ class WorkflowService:
         llm_provider: LLMProvider,
         storage: StorageBackend,
         tool_registry: ToolRegistry,
+        metrics: MetricsCollector | None = None,
     ) -> None:
         self._session = session
         self._tenant = tenant
@@ -106,6 +108,7 @@ class WorkflowService:
         self._llm = llm_provider
         self._storage = storage
         self._tools = tool_registry
+        self._metrics = metrics
         self._run_repo = WorkflowRunRepository(session=session, tenant=tenant)
         self._approval_repo = ApprovalRequestRepository(session=session, tenant=tenant)
         self._audit = AuditService(session=session, tenant=tenant)
@@ -132,6 +135,10 @@ class WorkflowService:
         self,
         run: WorkflowRun,
         outcome: AgentExecutionOutcome,
+        *,
+        prior_prompt_tokens: int = 0,
+        prior_completion_tokens: int = 0,
+        prior_cost_usd: float = 0.0,
     ) -> ApprovalRequest | None:
         run.current_step = outcome.current_step
         run.state_snapshot = {"observations": outcome.observations}
@@ -141,6 +148,10 @@ class WorkflowService:
             "total_tokens": outcome.total_tokens,
             "estimated_cost_usd": outcome.estimated_cost_usd,
         }
+
+        delta_prompt = max(0, outcome.prompt_tokens - prior_prompt_tokens)
+        delta_completion = max(0, outcome.completion_tokens - prior_completion_tokens)
+        delta_cost = max(0.0, round(outcome.estimated_cost_usd - prior_cost_usd, 8))
 
         if outcome.status == "awaiting_approval" and outcome.pending_tool_name:
             tool = self._tools.get(outcome.pending_tool_name)
@@ -169,6 +180,18 @@ class WorkflowService:
                     "step": run.current_step,
                 },
             )
+            if self._metrics is not None:
+                self._metrics.record_workflow_outcome(
+                    status=WorkflowStatus.AWAITING_APPROVAL.value,
+                    llm_model=self._llm.model_name,
+                    prompt_tokens=delta_prompt,
+                    completion_tokens=delta_completion,
+                    estimated_cost_usd=delta_cost,
+                )
+                self._metrics.record_approval_event(
+                    decision="requested",
+                    risk_level=tool.risk_level.value,
+                )
             return approval
 
         if outcome.status == "failed":
@@ -180,6 +203,14 @@ class WorkflowService:
                 resource_id=run.id,
                 details={"step": run.current_step},
             )
+            if self._metrics is not None:
+                self._metrics.record_workflow_outcome(
+                    status=WorkflowStatus.FAILED.value,
+                    llm_model=self._llm.model_name,
+                    prompt_tokens=delta_prompt,
+                    completion_tokens=delta_completion,
+                    estimated_cost_usd=delta_cost,
+                )
             return None
 
         run.status = WorkflowStatus.COMPLETED.value
@@ -195,6 +226,14 @@ class WorkflowService:
                 "estimated_cost_usd": outcome.estimated_cost_usd,
             },
         )
+        if self._metrics is not None:
+            self._metrics.record_workflow_outcome(
+                status=WorkflowStatus.COMPLETED.value,
+                llm_model=self._llm.model_name,
+                prompt_tokens=delta_prompt,
+                completion_tokens=delta_completion,
+                estimated_cost_usd=delta_cost,
+            )
         return None
 
     async def start_run(self, data: WorkflowRunCreateRequest) -> WorkflowRunResponse:
@@ -308,7 +347,6 @@ class WorkflowService:
         if run.status != WorkflowStatus.AWAITING_APPROVAL.value:
             raise ConflictError("Workflow run is not awaiting approval.")
 
-        # Execute the approved high-impact tool with approver context.
         approved_ctx = self._build_tool_context(approved=True)
         tool_result = await self._tools.execute(
             approval.tool_name,
@@ -332,8 +370,12 @@ class WorkflowService:
                 "risk_level": approval.risk_level,
             },
         )
+        if self._metrics is not None:
+            self._metrics.record_approval_event(
+                decision="approved",
+                risk_level=approval.risk_level,
+            )
 
-        # Append approved execution output and resume LangGraph from persisted snapshot.
         observations = list(run.state_snapshot.get("observations", []))
         observations.append(
             {
@@ -347,18 +389,29 @@ class WorkflowService:
         )
 
         prior_usage = run.usage_summary
+        prior_prompt = int(prior_usage.get("prompt_tokens", 0))
+        prior_completion = int(prior_usage.get("completion_tokens", 0))
+        prior_total = int(prior_usage.get("total_tokens", 0))
+        prior_cost = float(prior_usage.get("estimated_cost_usd", 0.0))
+
         agent = self._build_agent()
         outcome = await agent.run(
             goal=run.goal,
             max_steps=run.max_steps,
             current_step=run.current_step,
             observations=observations,
-            prompt_tokens=int(prior_usage.get("prompt_tokens", 0)),
-            completion_tokens=int(prior_usage.get("completion_tokens", 0)),
-            total_tokens=int(prior_usage.get("total_tokens", 0)),
-            estimated_cost_usd=float(prior_usage.get("estimated_cost_usd", 0.0)),
+            prompt_tokens=prior_prompt,
+            completion_tokens=prior_completion,
+            total_tokens=prior_total,
+            estimated_cost_usd=prior_cost,
         )
-        next_pending = await self._apply_outcome(run, outcome)
+        next_pending = await self._apply_outcome(
+            run,
+            outcome,
+            prior_prompt_tokens=prior_prompt,
+            prior_completion_tokens=prior_completion,
+            prior_cost_usd=prior_cost,
+        )
 
         await self._session.commit()
         await self._session.refresh(approval)
@@ -422,6 +475,15 @@ class WorkflowService:
                 "risk_level": approval.risk_level,
             },
         )
+        if self._metrics is not None:
+            self._metrics.record_approval_event(
+                decision="rejected",
+                risk_level=approval.risk_level,
+            )
+            self._metrics.record_workflow_outcome(
+                status=WorkflowStatus.REJECTED.value,
+                llm_model=self._llm.model_name,
+            )
 
         await self._session.commit()
         await self._session.refresh(approval)

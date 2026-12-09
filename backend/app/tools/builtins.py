@@ -6,6 +6,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 from app.auth.roles import Permission
+from app.core.metrics import MetricsCollector
 from app.ingestion.models import DocumentStatus
 from app.ingestion.repository import DocumentRepository
 from app.rag.schemas import RagQueryRequest
@@ -209,7 +210,7 @@ class SendExternalNotificationTool(BaseTool[SendExternalNotificationInput]):
         }
 
 
-def default_tool_registry() -> ToolRegistry:
+def default_tool_registry(*, metrics: MetricsCollector | None = None) -> ToolRegistry:
     """Build the default enterprise tool registry."""
     return ToolRegistry(
         [
@@ -217,5 +218,6 @@ def default_tool_registry() -> ToolRegistry:
             ListDocumentsTool(),
             CreateComplianceTicketTool(),
             SendExternalNotificationTool(),
-        ]
+        ],
+        metrics=metrics,
     )

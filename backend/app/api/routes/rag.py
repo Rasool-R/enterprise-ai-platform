@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import require_permission
 from app.auth.roles import Permission
 from app.core.config import Settings
+from app.core.metrics import MetricsCollector
 from app.db.session import get_db_session
 from app.db.tenant import TenantContext
 from app.llm.chat import LLMProvider
@@ -33,6 +34,7 @@ async def query_knowledge_base(
     settings: Settings = request.app.state.settings
     embedding_provider: EmbeddingProvider = request.app.state.embedding_provider
     llm_provider: LLMProvider = request.app.state.llm_provider
+    metrics: MetricsCollector = request.app.state.metrics
 
     service = RagService(
         session=session,
@@ -40,5 +42,6 @@ async def query_knowledge_base(
         settings=settings,
         embedding_provider=embedding_provider,
         llm_provider=llm_provider,
+        metrics=metrics,
     )
     return await service.query(payload)
