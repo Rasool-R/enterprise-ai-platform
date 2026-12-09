@@ -10,6 +10,8 @@ Environment = Literal["development", "test", "staging", "production"]
 LogFormat = Literal["json", "console"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
+_DEFAULT_DEV_JWT_SECRET = "dev-only-insecure-jwt-secret-change-me-32b"  # noqa: S105
+
 
 class Settings(BaseSettings):
     """Validated runtime settings for the backend service."""
@@ -29,6 +31,11 @@ class Settings(BaseSettings):
     debug: bool = False
     api_v1_prefix: str = "/api/v1"
     readiness_check_timeout_seconds: float = Field(default=2.0, ge=0.5, le=10.0)
+
+    jwt_secret_key: str = Field(default=_DEFAULT_DEV_JWT_SECRET, min_length=32)
+    jwt_algorithm: Literal["HS256"] = "HS256"
+    access_token_expire_minutes: int = Field(default=30, ge=5, le=1440)
+    refresh_token_expire_days: int = Field(default=7, ge=1, le=90)
 
     log_level: LogLevel = "INFO"
     log_format: LogFormat = "json"
@@ -75,6 +82,8 @@ class Settings(BaseSettings):
             raise ValueError("DEBUG cannot be enabled when ENVIRONMENT=production.")
         if self.environment == "production" and "change_me_local_only" in self.database_url:
             raise ValueError("Production DATABASE_URL cannot use the default local credential.")
+        if self.environment == "production" and self.jwt_secret_key == _DEFAULT_DEV_JWT_SECRET:
+            raise ValueError("Production JWT_SECRET_KEY cannot use the default local secret.")
         return self
 
     @property

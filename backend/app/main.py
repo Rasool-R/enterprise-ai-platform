@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
 from app.api.middleware import RequestContextMiddleware
+from app.api.routes.auth import router as auth_router
 from app.api.routes.health import router as health_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
@@ -73,6 +74,7 @@ def create_app(
 
     register_exception_handlers(application)
     application.include_router(health_router)
+    application.include_router(auth_router, prefix=resolved_settings.api_v1_prefix)
 
     return application
 
