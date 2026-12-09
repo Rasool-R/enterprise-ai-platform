@@ -1,0 +1,161 @@
+"""Document upload, deduplication, and metadata query service."""
+
+import uuid
+from datetime import UTC, datetime
+
+from fastapi import status
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings
+from app.core.exceptions import AppError, NotFoundError
+from app.db.tenant import TenantContext
+from app.ingestion.models import Document, DocumentStage, DocumentStatus
+from app.ingestion.repository import DocumentRepository
+from app.ingestion.schemas import DocumentResponse
+from app.ingestion.validation import DocumentType, validate_and_detect_upload
+from app.storage.base import StorageBackend, build_storage_key
+from app.tenants.audit import AuditService
+
+
+def _to_document_response(doc: Document) -> DocumentResponse:
+    return DocumentResponse(
+        id=doc.id,
+        organization_id=doc.organization_id,
+        uploaded_by_user_id=doc.uploaded_by_user_id,
+        filename=doc.filename,
+        content_type=doc.content_type,
+        document_type=DocumentType(doc.document_type),
+        size_bytes=doc.size_bytes,
+        content_sha256=doc.content_sha256,
+        status=DocumentStatus(doc.status),
+        current_stage=DocumentStage(doc.current_stage),
+        stage_statuses=doc.stage_statuses,
+        doc_metadata=doc.doc_metadata,
+        error_message=doc.error_message,
+        created_at=doc.created_at,
+        updated_at=doc.updated_at,
+    )
+
+
+class DocumentService:
+    """Tenant-scoped document upload and lifecycle queries."""
+
+    def __init__(
+        self,
+        *,
+        session: AsyncSession,
+        tenant: TenantContext,
+        storage: StorageBackend,
+        settings: Settings,
+    ) -> None:
+        self._session = session
+        self._tenant = tenant
+        self._storage = storage
+        self._settings = settings
+        self._repo = DocumentRepository(session=session, tenant=tenant)
+        self._audit = AuditService(session=session, tenant=tenant)
+
+    async def upload_document(
+        self,
+        *,
+        raw_filename: str | None,
+        data: bytes,
+    ) -> DocumentResponse:
+        """Validate, deduplicate, persist binary file, and create a document record."""
+        validated = validate_and_detect_upload(
+            raw_filename=raw_filename,
+            data=data,
+            max_size_bytes=self._settings.max_upload_size_bytes,
+        )
+
+        existing = await self._repo.get_by_content_hash(validated.content_sha256)
+        if existing is not None:
+            raise AppError(
+                "A document with identical content already exists in this organization.",
+                status_code=status.HTTP_409_CONFLICT,
+                error_code="duplicate_document",
+                details={"existing_document_id": str(existing.id)},
+            )
+
+        document_id = uuid.uuid4()
+        storage_key = build_storage_key(
+            organization_id=self._tenant.organization_id,
+            document_id=document_id,
+            extension=validated.document_type.value,
+        )
+        self._storage.save(storage_key, data)
+
+        now_iso = datetime.now(tz=UTC).isoformat()
+        document = Document(
+            id=document_id,
+            organization_id=self._tenant.organization_id,
+            uploaded_by_user_id=self._tenant.user_id,
+            filename=validated.filename,
+            content_type=validated.content_type,
+            document_type=validated.document_type.value,
+            size_bytes=validated.size_bytes,
+            content_sha256=validated.content_sha256,
+            storage_key=storage_key,
+            status=DocumentStatus.UPLOADED.value,
+            current_stage=DocumentStage.UPLOAD.value,
+            stage_statuses={
+                DocumentStage.UPLOAD.value: {
+                    "status": "completed",
+                    "completed_at": now_iso,
+                }
+            },
+            doc_metadata={},
+        )
+        self._repo.add(document)
+        self._audit.record(
+            action="document.uploaded",
+            resource_type="document",
+            resource_id=document_id,
+            details={
+                "filename": validated.filename,
+                "document_type": validated.document_type.value,
+                "size_bytes": validated.size_bytes,
+                "content_sha256": validated.content_sha256,
+            },
+        )
+
+        try:
+            await self._session.commit()
+        except IntegrityError as exc:
+            await self._session.rollback()
+            self._storage.delete(storage_key)
+            raise AppError(
+                "A document with identical content already exists in this organization.",
+                status_code=status.HTTP_409_CONFLICT,
+                error_code="duplicate_document",
+            ) from exc
+        except Exception:
+            await self._session.rollback()
+            self._storage.delete(storage_key)
+            raise
+
+        await self._session.refresh(document)
+        return _to_document_response(document)
+
+    async def list_documents(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        status_filter: DocumentStatus | None = None,
+    ) -> list[DocumentResponse]:
+        """List documents belonging to the active tenant."""
+        docs = await self._repo.list_documents(
+            limit=limit,
+            offset=offset,
+            status_filter=status_filter,
+        )
+        return [_to_document_response(doc) for doc in docs]
+
+    async def get_document(self, document_id: uuid.UUID) -> DocumentResponse:
+        """Fetch a single document by ID within the active tenant scope."""
+        doc = await self._repo.get_by_id(document_id)
+        if doc is None:
+            raise NotFoundError("Document not found.")
+        return _to_document_response(doc)

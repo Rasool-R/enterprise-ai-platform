@@ -37,6 +37,13 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = Field(default=30, ge=5, le=1440)
     refresh_token_expire_days: int = Field(default=7, ge=1, le=90)
 
+    storage_local_root: str = Field(default="./storage", min_length=1)
+    max_upload_size_bytes: int = Field(
+        default=20 * 1024 * 1024,
+        ge=1024,
+        le=100 * 1024 * 1024,
+    )
+
     log_level: LogLevel = "INFO"
     log_format: LogFormat = "json"
 

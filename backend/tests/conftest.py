@@ -3,12 +3,14 @@
 import asyncio
 import sys
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 from app.core.config import Settings
 from app.core.readiness import DependencyCheck, ReadinessReport
 from app.db.session import create_db_engine, get_db_session
 from app.main import create_app
+from app.storage.local import LocalStorageBackend
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -54,7 +56,7 @@ class FakeReadinessChecker:
 
 
 @pytest.fixture
-def test_settings() -> Settings:
+def test_settings(tmp_path: Path) -> Settings:
     """Return isolated Settings configured for unit/API tests."""
     return Settings(
         environment="test",
@@ -62,6 +64,8 @@ def test_settings() -> Settings:
         log_level="WARNING",
         log_format="json",
         jwt_secret_key="test-jwt-secret-key-at-least-32-characters-long",
+        storage_local_root=str(tmp_path / "storage"),
+        max_upload_size_bytes=1024 * 1024,
         database_url="postgresql+psycopg://test_user:test_pass@localhost:5432/test_db",
         redis_url="redis://localhost:6379/0",
     )
@@ -82,6 +86,7 @@ async def app(
     application = create_app(
         settings=test_settings,
         readiness_checker=fake_readiness_checker,
+        storage_backend=LocalStorageBackend(test_settings.storage_local_root),
     )
     try:
         yield application
@@ -122,6 +127,7 @@ async def db_session_factory() -> AsyncIterator[async_sessionmaker[AsyncSession]
 
 @pytest.fixture
 async def db_app(
+    tmp_path: Path,
     db_session_factory: async_sessionmaker[AsyncSession],
     fake_readiness_checker: FakeReadinessChecker,
 ) -> AsyncIterator[FastAPI]:
@@ -132,10 +138,13 @@ async def db_app(
         log_level="WARNING",
         log_format="json",
         jwt_secret_key="test-jwt-secret-key-at-least-32-characters-long",
+        storage_local_root=str(tmp_path / "storage"),
+        max_upload_size_bytes=1024 * 1024,
     )
     application = create_app(
         settings=live_settings,
         readiness_checker=fake_readiness_checker,
+        storage_backend=LocalStorageBackend(live_settings.storage_local_root),
     )
 
     async def _override_db_session() -> AsyncIterator[AsyncSession]:

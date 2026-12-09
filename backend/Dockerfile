@@ -12,9 +12,10 @@ COPY pyproject.toml alembic.ini ./
 COPY alembic ./alembic
 COPY app ./app
 
-RUN pip install --upgrade pip && pip install .
+RUN pip install --upgrade pip && pip install . \
+    && mkdir -p /app/storage \
+    && chown -R appuser:appgroup /app
 
-RUN chown -R appuser:appgroup /app
 USER appuser
 
 EXPOSE 8000
