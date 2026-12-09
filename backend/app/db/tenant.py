@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.auth.roles import OrganizationRole, Permission, has_permission
+from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 T = TypeVar("T", bound=tuple[Any, ...])
 
@@ -23,6 +24,12 @@ class TenantScopedMixin:
         nullable=False,
         index=True,
     )
+
+
+class TenantEntity(UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin, Base):
+    """Abstract base class for tenant-owned ORM models."""
+
+    __abstract__ = True
 
 
 @dataclass(frozen=True, slots=True)

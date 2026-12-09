@@ -8,7 +8,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.auth.roles import OrganizationRole
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
-from app.db.tenant import TenantScopedMixin
+from app.db.tenant import TenantEntity
 
 _VALID_ROLES_SQL = ", ".join(f"'{role.value}'" for role in OrganizationRole)
 
@@ -54,7 +54,7 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
 
-class Membership(UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin, Base):
+class Membership(TenantEntity):
     """Association assigning a user a specific role within an organization."""
 
     __tablename__ = "memberships"

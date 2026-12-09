@@ -1,10 +1,13 @@
 """Integration tests for registration, login, and refresh endpoints against PostgreSQL."""
 
+import pytest
 from app.auth.roles import OrganizationRole
 from app.tenants.models import Membership, Organization, User
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+pytestmark = pytest.mark.db
 
 
 async def test_register_login_and_refresh_flow(db_client: AsyncClient) -> None:

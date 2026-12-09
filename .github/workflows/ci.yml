@@ -82,6 +82,6 @@ jobs:
           alembic upgrade head
           alembic current
 
-      - name: Run pytest suite
+      - name: Run full pytest suite
         working-directory: backend
-        run: pytest
+        run: pytest -m ""
