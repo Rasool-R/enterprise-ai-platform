@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import math
 import sys
+import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from pathlib import Path
 
@@ -21,6 +22,34 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+
+class FakeIngestionDispatcher:
+    """In-memory Celery dispatcher double recording enqueued ingestion jobs."""
+
+    def __init__(self, *, fail_with: Exception | None = None) -> None:
+        self.fail_with = fail_with
+        self.enqueued: list[dict[str, str | None]] = []
+
+    def enqueue_document_ingestion(
+        self,
+        *,
+        job_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        document_id: uuid.UUID,
+        user_id: uuid.UUID | None,
+    ) -> str:
+        if self.fail_with is not None:
+            raise self.fail_with
+        self.enqueued.append(
+            {
+                "job_id": str(job_id),
+                "organization_id": str(organization_id),
+                "document_id": str(document_id),
+                "user_id": str(user_id) if user_id is not None else None,
+            }
+        )
+        return str(job_id)
 
 
 class FakeEmbeddingProvider:
@@ -170,6 +199,8 @@ def test_settings(tmp_path: Path) -> Settings:
         embedding_model="test-multilingual-embed",
         embedding_model_version="v1",
         embedding_dimension=8,
+        celery_max_retries=2,
+        celery_retry_backoff_seconds=5,
         database_url="postgresql+psycopg://test_user:test_pass@localhost:5432/test_db",
         redis_url="redis://localhost:6379/0",
     )
@@ -194,11 +225,18 @@ def fake_llm_provider() -> FakeLLMProvider:
 
 
 @pytest.fixture
+def fake_ingestion_dispatcher() -> FakeIngestionDispatcher:
+    """Return a deterministic background job dispatcher double."""
+    return FakeIngestionDispatcher()
+
+
+@pytest.fixture
 async def app(
     test_settings: Settings,
     fake_readiness_checker: FakeReadinessChecker,
     fake_embedding_provider: FakeEmbeddingProvider,
     fake_llm_provider: FakeLLMProvider,
+    fake_ingestion_dispatcher: FakeIngestionDispatcher,
 ) -> AsyncIterator[FastAPI]:
     """Create an isolated FastAPI app instance and dispose resources after use."""
     application = create_app(
@@ -207,6 +245,7 @@ async def app(
         storage_backend=LocalStorageBackend(test_settings.storage_local_root),
         embedding_provider=fake_embedding_provider,
         llm_provider=fake_llm_provider,
+        ingestion_dispatcher=fake_ingestion_dispatcher,
     )
     try:
         yield application
@@ -252,6 +291,7 @@ async def db_app(
     fake_readiness_checker: FakeReadinessChecker,
     fake_embedding_provider: FakeEmbeddingProvider,
     fake_llm_provider: FakeLLMProvider,
+    fake_ingestion_dispatcher: FakeIngestionDispatcher,
 ) -> AsyncIterator[FastAPI]:
     """Create a FastAPI app wired to an isolated rolled-back PostgreSQL transaction."""
     live_settings = Settings(
@@ -266,6 +306,8 @@ async def db_app(
         embedding_model="test-multilingual-embed",
         embedding_model_version="v1",
         embedding_dimension=8,
+        celery_max_retries=2,
+        celery_retry_backoff_seconds=5,
     )
     application = create_app(
         settings=live_settings,
@@ -273,6 +315,7 @@ async def db_app(
         storage_backend=LocalStorageBackend(live_settings.storage_local_root),
         embedding_provider=fake_embedding_provider,
         llm_provider=fake_llm_provider,
+        ingestion_dispatcher=fake_ingestion_dispatcher,
     )
 
     async def _override_db_session() -> AsyncIterator[AsyncSession]:

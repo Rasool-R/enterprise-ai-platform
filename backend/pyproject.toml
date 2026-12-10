@@ -10,6 +10,7 @@ requires-python = ">=3.11"
 dependencies = [
     "alembic==1.14.0",
     "argon2-cffi==23.1.0",
+    "celery==5.4.0",
     "email-validator==2.2.0",
     "fastapi==0.115.6",
     "httpx==0.28.1",
@@ -91,6 +92,8 @@ files = ["app", "tests"]
 module = [
     "redis",
     "redis.*",
+    "celery",
+    "celery.*",
     "pymupdf",
     "pymupdf.*",
     "fitz",

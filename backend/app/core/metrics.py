@@ -1,4 +1,4 @@
-"""Prometheus metrics registry for HTTP, RAG, LLM cost, tools, and workflows."""
+"""Prometheus metrics registry for HTTP, RAG, LLM cost, tools, jobs, and workflows."""
 
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
@@ -75,6 +75,19 @@ class MetricsCollector:
             "approval_decisions_total",
             "Total Human-in-the-Loop approval lifecycle events.",
             ["decision", "risk_level"],
+            registry=self._registry,
+        )
+        self.background_jobs_total = Counter(
+            "background_jobs_total",
+            "Total asynchronous background job transitions.",
+            ["job_type", "status"],
+            registry=self._registry,
+        )
+        self.background_job_duration_seconds = Histogram(
+            "background_job_duration_seconds",
+            "Execution latency of asynchronous background jobs in seconds.",
+            ["job_type", "status"],
+            buckets=(0.1, 0.5, 1.0, 2.5, 5.0, 15.0, 30.0, 60.0, 180.0),
             registry=self._registry,
         )
 
@@ -154,6 +167,21 @@ class MetricsCollector:
             decision=decision,
             risk_level=risk_level,
         ).inc()
+
+    def record_background_job(
+        self,
+        *,
+        job_type: str,
+        status: str,
+        duration_seconds: float | None = None,
+    ) -> None:
+        """Record asynchronous background job lifecycle transitions and optional duration."""
+        self.background_jobs_total.labels(job_type=job_type, status=status).inc()
+        if duration_seconds is not None:
+            self.background_job_duration_seconds.labels(
+                job_type=job_type,
+                status=status,
+            ).observe(max(0.0, duration_seconds))
 
     def render(self) -> tuple[bytes, str]:
         """Serialize current metrics in Prometheus text exposition format."""

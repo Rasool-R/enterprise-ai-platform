@@ -1,4 +1,4 @@
-"""Tenant-scoped repositories for documents, chunks, and vector embeddings."""
+"""Tenant-scoped repositories for documents, chunks, embeddings, and ingestion jobs."""
 
 import uuid
 
@@ -7,7 +7,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.repository import TenantScopedRepository
 from app.db.tenant import TenantContext
-from app.ingestion.models import ChunkEmbedding, Document, DocumentChunk, DocumentStatus
+from app.ingestion.models import (
+    ChunkEmbedding,
+    Document,
+    DocumentChunk,
+    DocumentStatus,
+    IngestionJob,
+    IngestionJobStatus,
+)
+
+_ACTIVE_JOB_STATUSES: tuple[str, ...] = (
+    IngestionJobStatus.QUEUED.value,
+    IngestionJobStatus.RUNNING.value,
+    IngestionJobStatus.RETRYING.value,
+)
 
 
 class DocumentRepository(TenantScopedRepository[Document]):
@@ -144,3 +157,57 @@ class ChunkEmbeddingRepository(TenantScopedRepository[ChunkEmbedding]):
         )
         await self._session.execute(deactivate_stmt)
         await self._session.execute(activate_stmt)
+
+
+class IngestionJobRepository(TenantScopedRepository[IngestionJob]):
+    """Tenant-scoped repository for asynchronous document ingestion jobs."""
+
+    def __init__(self, session: AsyncSession, tenant: TenantContext) -> None:
+        super().__init__(session=session, tenant=tenant, model=IngestionJob)
+
+    async def get_active_for_document(self, document_id: uuid.UUID) -> IngestionJob | None:
+        """Return an in-flight (queued, running, or retrying) job for a document if present."""
+        stmt = (
+            self._base_query()
+            .where(
+                IngestionJob.document_id == document_id,
+                IngestionJob.status.in_(_ACTIVE_JOB_STATUSES),
+            )
+            .order_by(IngestionJob.created_at.desc())
+            .limit(1)
+        )
+        result = await self._session.scalars(stmt)
+        return result.one_or_none()
+
+    async def list_for_document(
+        self,
+        document_id: uuid.UUID,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[IngestionJob]:
+        """List ingestion jobs for one document ordered newest first."""
+        stmt = (
+            self._base_query()
+            .where(IngestionJob.document_id == document_id)
+            .order_by(IngestionJob.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        result = await self._session.scalars(stmt)
+        return list(result.all())
+
+    async def list_jobs(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        status_filter: IngestionJobStatus | None = None,
+    ) -> list[IngestionJob]:
+        """List background ingestion jobs for the active organization."""
+        stmt = self._base_query()
+        if status_filter is not None:
+            stmt = stmt.where(IngestionJob.status == status_filter.value)
+        stmt = stmt.order_by(IngestionJob.created_at.desc()).limit(limit).offset(offset)
+        result = await self._session.scalars(stmt)
+        return list(result.all())

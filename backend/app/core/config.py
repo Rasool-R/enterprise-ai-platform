@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     ocr_languages: str = Field(default="eng+fas", min_length=2, max_length=64)
     ocr_dpi: int = Field(default=200, ge=100, le=400)
 
+    celery_broker_url: str = ""
+    celery_result_backend: str = ""
+    celery_max_retries: int = Field(default=3, ge=0, le=10)
+    celery_retry_backoff_seconds: int = Field(default=10, ge=1, le=300)
+
     llm_api_base_url: str = Field(default="https://api.openai.com/v1", min_length=1)
     llm_api_key: str = ""
     llm_model: str = Field(default="gpt-4o-mini", min_length=1)
@@ -134,6 +139,16 @@ class Settings(BaseSettings):
     def resolved_embedding_api_key(self) -> str:
         """Return embedding API key, falling back to the primary LLM API key."""
         return self.embedding_api_key or self.llm_api_key
+
+    @property
+    def resolved_celery_broker_url(self) -> str:
+        """Return Celery broker URL, falling back to REDIS_URL."""
+        return self.celery_broker_url or self.redis_url
+
+    @property
+    def resolved_celery_result_backend(self) -> str:
+        """Return Celery result backend URL, falling back to REDIS_URL."""
+        return self.celery_result_backend or self.redis_url
 
 
 @lru_cache(maxsize=1)

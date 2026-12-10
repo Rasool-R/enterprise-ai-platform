@@ -1,4 +1,4 @@
-"""Pydantic response schemas for documents, chunks, and deletion operations."""
+"""Pydantic response schemas for documents, chunks, deletion, and background jobs."""
 
 import uuid
 from datetime import datetime
@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from app.ingestion.models import DocumentStage, DocumentStatus
+from app.ingestion.models import DocumentStage, DocumentStatus, IngestionJobStatus
 from app.ingestion.validation import DocumentType
 
 
@@ -52,3 +52,23 @@ class DocumentDeletionResponse(BaseModel):
     deleted: bool
     chunks_deleted: int
     storage_deleted: bool
+
+
+class IngestionJobResponse(BaseModel):
+    """Status, retry tracking, and outcome summary for a background ingestion job."""
+
+    id: uuid.UUID
+    organization_id: uuid.UUID
+    document_id: uuid.UUID
+    requested_by_user_id: uuid.UUID | None
+    celery_task_id: str | None
+    status: IngestionJobStatus
+    attempt_count: int
+    max_retries: int
+    started_at: datetime | None
+    completed_at: datetime | None
+    error_code: str | None
+    error_message: str | None
+    result_summary: dict[str, Any]
+    created_at: datetime
+    updated_at: datetime

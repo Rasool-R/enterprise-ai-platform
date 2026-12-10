@@ -1,4 +1,4 @@
-"""Document upload, ingestion execution, chunk listing, and complete deletion service."""
+"""Document upload, sync/async ingestion, chunk listing, job tracking, and deletion service."""
 
 import uuid
 from datetime import UTC, datetime
@@ -8,21 +8,35 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.core.exceptions import AppError, NotFoundError
-from app.db.tenant import TenantContext
+from app.core.exceptions import AppError, NotFoundError, ServiceUnavailableError
+from app.core.metrics import MetricsCollector
+from app.db.tenant import TenantContext, apply_rls_tenant_context
 from app.ingestion.extractors import ExtractorRegistry, build_extractor_registry
-from app.ingestion.models import Document, DocumentChunk, DocumentStage, DocumentStatus
+from app.ingestion.models import (
+    Document,
+    DocumentChunk,
+    DocumentStage,
+    DocumentStatus,
+    IngestionJob,
+    IngestionJobStatus,
+)
 from app.ingestion.pipeline import IngestionPipeline
-from app.ingestion.repository import DocumentChunkRepository, DocumentRepository
+from app.ingestion.repository import (
+    DocumentChunkRepository,
+    DocumentRepository,
+    IngestionJobRepository,
+)
 from app.ingestion.schemas import (
     DocumentChunkResponse,
     DocumentDeletionResponse,
     DocumentResponse,
+    IngestionJobResponse,
 )
 from app.ingestion.validation import DocumentType, validate_and_detect_upload
 from app.llm.embeddings import EmbeddingProvider
 from app.storage.base import StorageBackend, build_storage_key
 from app.tenants.audit import AuditService
+from app.workers.dispatcher import IngestionJobDispatcher
 
 
 def _to_document_response(doc: Document) -> DocumentResponse:
@@ -60,8 +74,28 @@ def _to_chunk_response(chunk: DocumentChunk) -> DocumentChunkResponse:
     )
 
 
+def _to_job_response(job: IngestionJob) -> IngestionJobResponse:
+    return IngestionJobResponse(
+        id=job.id,
+        organization_id=job.organization_id,
+        document_id=job.document_id,
+        requested_by_user_id=job.requested_by_user_id,
+        celery_task_id=job.celery_task_id,
+        status=IngestionJobStatus(job.status),
+        attempt_count=job.attempt_count,
+        max_retries=job.max_retries,
+        started_at=job.started_at,
+        completed_at=job.completed_at,
+        error_code=job.error_code,
+        error_message=job.error_message,
+        result_summary=dict(job.result_summary),
+        created_at=job.created_at,
+        updated_at=job.updated_at,
+    )
+
+
 class DocumentService:
-    """Tenant-scoped document upload, ingestion, inspection, and deletion service."""
+    """Tenant-scoped document upload, sync/async ingestion, job tracking, and deletion service."""
 
     def __init__(
         self,
@@ -72,6 +106,8 @@ class DocumentService:
         settings: Settings,
         embedding_provider: EmbeddingProvider | None = None,
         extractor_registry: ExtractorRegistry | None = None,
+        job_dispatcher: IngestionJobDispatcher | None = None,
+        metrics: MetricsCollector | None = None,
     ) -> None:
         self._session = session
         self._tenant = tenant
@@ -79,8 +115,11 @@ class DocumentService:
         self._settings = settings
         self._embedding_provider = embedding_provider
         self._extractor_registry = extractor_registry or build_extractor_registry(settings)
+        self._dispatcher = job_dispatcher
+        self._metrics = metrics
         self._repo = DocumentRepository(session=session, tenant=tenant)
         self._chunk_repo = DocumentChunkRepository(session=session, tenant=tenant)
+        self._job_repo = IngestionJobRepository(session=session, tenant=tenant)
         self._audit = AuditService(session=session, tenant=tenant)
 
     async def upload_document(
@@ -166,7 +205,7 @@ class DocumentService:
         return _to_document_response(document)
 
     async def ingest_document(self, document_id: uuid.UUID) -> DocumentResponse:
-        """Execute extraction, chunking, and pgvector embedding for an uploaded document."""
+        """Execute extraction, chunking, and pgvector embedding synchronously."""
         if self._embedding_provider is None:
             raise AppError(
                 "Embedding provider is not configured on this service.",
@@ -182,6 +221,118 @@ class DocumentService:
         )
         document = await pipeline.ingest_document(document_id)
         return _to_document_response(document)
+
+    async def enqueue_ingestion(self, document_id: uuid.UUID) -> IngestionJobResponse:
+        """Schedule asynchronous ingestion via Celery, returning any active job idempotently."""
+        if self._dispatcher is None:
+            raise ServiceUnavailableError("Background job dispatcher is not configured.")
+
+        doc = await self._repo.get_by_id(document_id)
+        if doc is None:
+            raise NotFoundError("Document not found.")
+
+        active_job = await self._job_repo.get_active_for_document(document_id)
+        if active_job is not None:
+            return _to_job_response(active_job)
+
+        job_id = uuid.uuid4()
+        job = IngestionJob(
+            id=job_id,
+            organization_id=self._tenant.organization_id,
+            document_id=document_id,
+            requested_by_user_id=self._tenant.user_id,
+            celery_task_id=str(job_id),
+            status=IngestionJobStatus.QUEUED.value,
+            attempt_count=0,
+            max_retries=self._settings.celery_max_retries,
+            result_summary={},
+        )
+        self._job_repo.add(job)
+        self._audit.record(
+            action="document.ingestion_queued",
+            resource_type="ingestion_job",
+            resource_id=job_id,
+            details={"document_id": str(document_id)},
+        )
+        await self._session.commit()
+
+        try:
+            self._dispatcher.enqueue_document_ingestion(
+                job_id=job_id,
+                organization_id=self._tenant.organization_id,
+                document_id=document_id,
+                user_id=self._tenant.user_id,
+            )
+        except Exception as exc:
+            await apply_rls_tenant_context(self._session, self._tenant.organization_id)
+            failed_job = await self._job_repo.get_by_id(job_id)
+            if failed_job is not None:
+                failed_job.status = IngestionJobStatus.FAILED.value
+                failed_job.error_code = "broker_unavailable"
+                failed_job.error_message = "Failed to enqueue document ingestion task."
+                failed_job.completed_at = datetime.now(tz=UTC)
+                self._audit.record(
+                    action="ingestion_job.failed",
+                    resource_type="ingestion_job",
+                    resource_id=job_id,
+                    details={
+                        "document_id": str(document_id),
+                        "error_code": "broker_unavailable",
+                    },
+                )
+                await self._session.commit()
+            if self._metrics is not None:
+                self._metrics.record_background_job(
+                    job_type="document_ingestion",
+                    status=IngestionJobStatus.FAILED.value,
+                )
+            raise ServiceUnavailableError("Background job queue is unavailable.") from exc
+
+        if self._metrics is not None:
+            self._metrics.record_background_job(
+                job_type="document_ingestion",
+                status=IngestionJobStatus.QUEUED.value,
+            )
+
+        await apply_rls_tenant_context(self._session, self._tenant.organization_id)
+        await self._session.refresh(job)
+        return _to_job_response(job)
+
+    async def list_document_jobs(
+        self,
+        document_id: uuid.UUID,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[IngestionJobResponse]:
+        """List ingestion jobs associated with one tenant-owned document."""
+        doc = await self._repo.get_by_id(document_id)
+        if doc is None:
+            raise NotFoundError("Document not found.")
+        jobs = await self._job_repo.list_for_document(document_id, limit=limit, offset=offset)
+        return [_to_job_response(job) for job in jobs]
+
+    async def list_ingestion_jobs(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        status_filter: IngestionJobStatus | None = None,
+    ) -> list[IngestionJobResponse]:
+        """List asynchronous ingestion jobs belonging to the active tenant."""
+        jobs = await self._job_repo.list_jobs(
+            limit=limit,
+            offset=offset,
+            status_filter=status_filter,
+        )
+        return [_to_job_response(job) for job in jobs]
+
+    async def get_ingestion_job(self, job_id: uuid.UUID) -> IngestionJobResponse:
+        """Fetch one asynchronous ingestion job within the active tenant scope."""
+        job = await self._job_repo.get_by_id(job_id)
+        if job is None:
+            raise NotFoundError("Ingestion job not found.")
+        return _to_job_response(job)
 
     async def list_documents(
         self,
@@ -224,7 +375,7 @@ class DocumentService:
         return [_to_chunk_response(chunk) for chunk in chunks]
 
     async def delete_document(self, document_id: uuid.UUID) -> DocumentDeletionResponse:
-        """Completely delete a document, its chunks/embeddings, and raw stored binary."""
+        """Completely delete a document, its chunks/embeddings/jobs, and raw stored binary."""
         doc = await self._repo.get_by_id(document_id)
         if doc is None:
             raise NotFoundError("Document not found.")

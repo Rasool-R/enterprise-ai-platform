@@ -1,6 +1,7 @@
-"""ORM models for tenant-scoped documents, chunks, and pgvector embeddings."""
+"""ORM models for tenant-scoped documents, chunks, embeddings, and ingestion jobs."""
 
 import uuid
+from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
@@ -9,6 +10,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    DateTime,
     ForeignKey,
     Index,
     Integer,
@@ -44,9 +46,20 @@ class DocumentStage(StrEnum):
     COMPLETED = "completed"
 
 
+class IngestionJobStatus(StrEnum):
+    """Lifecycle states of an asynchronous background ingestion job."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    RETRYING = "retrying"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
 _VALID_TYPES_SQL = ", ".join(f"'{t.value}'" for t in DocumentType)
 _VALID_STATUSES_SQL = ", ".join(f"'{s.value}'" for s in DocumentStatus)
 _VALID_STAGES_SQL = ", ".join(f"'{st.value}'" for st in DocumentStage)
+_VALID_JOB_STATUSES_SQL = ", ".join(f"'{js.value}'" for js in IngestionJobStatus)
 
 
 class Document(TenantEntity):
@@ -170,3 +183,56 @@ class ChunkEmbedding(TenantEntity):
         server_default=text("true"),
     )
     embedding: Mapped[list[float]] = mapped_column(Vector(), nullable=False)
+
+
+class IngestionJob(TenantEntity):
+    """Tenant-isolated background job record tracking Celery ingestion execution and retries."""
+
+    __tablename__ = "ingestion_jobs"
+    __table_args__ = (
+        CheckConstraint(f"status IN ({_VALID_JOB_STATUSES_SQL})", name="valid_status"),
+        Index("ix_ingestion_jobs_org_status", "organization_id", "status"),
+        Index("ix_ingestion_jobs_org_doc", "organization_id", "document_id"),
+    )
+
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    requested_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    celery_task_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default=IngestionJobStatus.QUEUED.value,
+        server_default=text("'queued'"),
+    )
+    attempt_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
+    max_retries: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=3,
+        server_default=text("3"),
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result_summary: Mapped[dict[str, Any]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'::jsonb"),
+    )

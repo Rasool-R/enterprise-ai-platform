@@ -13,6 +13,7 @@ from app.api.routes.approvals import router as approvals_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.documents import router as documents_router
 from app.api.routes.health import router as health_router
+from app.api.routes.jobs import router as jobs_router
 from app.api.routes.metrics import router as metrics_router
 from app.api.routes.organizations import router as organizations_router
 from app.api.routes.rag import router as rag_router
@@ -31,6 +32,7 @@ from app.storage.base import StorageBackend
 from app.storage.local import LocalStorageBackend
 from app.tools.builtins import default_tool_registry
 from app.tools.registry import ToolRegistry
+from app.workers.dispatcher import CeleryIngestionDispatcher, IngestionJobDispatcher
 
 logger = structlog.get_logger("app.lifecycle")
 
@@ -43,6 +45,7 @@ def create_app(
     llm_provider: LLMProvider | None = None,
     tool_registry: ToolRegistry | None = None,
     metrics: MetricsCollector | None = None,
+    ingestion_dispatcher: IngestionJobDispatcher | None = None,
 ) -> FastAPI:
     """Build and configure the FastAPI application instance."""
     resolved_settings = settings or get_settings()
@@ -58,6 +61,7 @@ def create_app(
     resolved_embeddings = embedding_provider or build_embedding_provider(resolved_settings)
     resolved_llm = llm_provider or build_llm_provider(resolved_settings)
     resolved_tools = tool_registry or default_tool_registry(metrics=resolved_metrics)
+    resolved_dispatcher = ingestion_dispatcher or CeleryIngestionDispatcher()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -87,6 +91,7 @@ def create_app(
     application.state.embedding_provider = resolved_embeddings
     application.state.llm_provider = resolved_llm
     application.state.tool_registry = resolved_tools
+    application.state.ingestion_dispatcher = resolved_dispatcher
     application.state.readiness_checker = readiness_checker or DefaultReadinessChecker(
         database_url=resolved_settings.database_url,
         redis_url=resolved_settings.redis_url,
@@ -109,6 +114,7 @@ def create_app(
     application.include_router(users_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(organizations_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(documents_router, prefix=resolved_settings.api_v1_prefix)
+    application.include_router(jobs_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(rag_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(tools_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(workflows_router, prefix=resolved_settings.api_v1_prefix)
