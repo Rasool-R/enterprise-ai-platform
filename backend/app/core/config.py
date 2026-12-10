@@ -43,6 +43,9 @@ class Settings(BaseSettings):
         ge=1024,
         le=100 * 1024 * 1024,
     )
+    ocr_enabled: bool = True
+    ocr_languages: str = Field(default="eng+fas", min_length=2, max_length=64)
+    ocr_dpi: int = Field(default=200, ge=100, le=400)
 
     llm_api_base_url: str = Field(default="https://api.openai.com/v1", min_length=1)
     llm_api_key: str = ""

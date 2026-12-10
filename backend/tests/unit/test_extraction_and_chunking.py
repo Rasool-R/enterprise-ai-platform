@@ -1,28 +1,92 @@
-"""Unit tests for Persian/English normalization, PDF/TXT extraction, and chunking."""
+"""Unit tests for normalization, multi-format extraction, selective OCR, and chunking."""
 
+import io
+
+import docx
+import openpyxl
 import pymupdf
 import pytest
 from app.core.exceptions import AppError
 from app.ingestion.chunker import StructurePreservingChunker
 from app.ingestion.extractors import (
+    CsvExtractor,
+    DocxExtractor,
+    ExtractorRegistry,
     PdfExtractor,
     TxtExtractor,
+    XlsxExtractor,
     default_extractor_registry,
 )
 from app.ingestion.normalizer import detect_language, normalize_text
 from app.ingestion.validation import DocumentType
 
 
+class _FakeOcrEngine:
+    def __init__(self, *, available: bool = True, text: str = "Scanned OCR Clause") -> None:
+        self._available = available
+        self._text = text
+        self.calls = 0
+
+    @property
+    def languages(self) -> str:
+        return "eng+fas"
+
+    def is_available(self) -> bool:
+        return self._available
+
+    def extract_text(self, image_bytes: bytes) -> str:
+        assert image_bytes.startswith(b"\x89PNG")
+        self.calls += 1
+        return self._text
+
+
 def _build_pdf_bytes(pages: list[str]) -> bytes:
-    doc = pymupdf.open()
+    pdf = pymupdf.open()
     try:
         for text in pages:
-            page = doc.new_page()
+            page = pdf.new_page()
             if text:
                 page.insert_text((72, 72), text)
-        return bytes(doc.tobytes())
+        return bytes(pdf.tobytes())
     finally:
-        doc.close()
+        pdf.close()
+
+
+def _build_docx_bytes() -> bytes:
+    doc = docx.Document()
+    doc.core_properties.title = "Vendor Policy"
+    doc.add_heading("Section 1: Overview", level=1)
+    doc.add_paragraph("Annual leave is 20 days for full-time staff.")
+    table = doc.add_table(rows=2, cols=2)
+    table.rows[0].cells[0].text = "Vendor"
+    table.rows[0].cells[1].text = "Expiry"
+    table.rows[1].cells[0].text = "Alpha Cloud"
+    table.rows[1].cells[1].text = "2027-01-15"
+    doc.add_heading("ماده ۲: پشتیبانی", level=2)
+    doc.add_paragraph("پشتیبانی در ساعات اداری ارائه می‌شود.")
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def _build_xlsx_bytes() -> bytes:
+    wb = openpyxl.Workbook()
+    ws1 = wb.active
+    assert ws1 is not None
+    ws1.title = "Contracts"
+    ws1.append(["Vendor", "Expiry Date", "Owner"])
+    ws1.append(["Alpha Cloud", "2027-01-15", "ops@acme.example"])
+    ws1.append(["Beta Data", "2027-03-01", "legal@acme.example"])
+
+    ws2 = wb.create_sheet(title="گزارش")
+    ws2.append(["عنوان", "مبلغ"])
+    ws2.append(["پشتیبانی سالانه", 45000])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    wb.close()
+    return buf.getvalue()
 
 
 def test_normalize_text_handles_persian_variants_zwnj_and_digits() -> None:
@@ -65,6 +129,34 @@ def test_pdf_extractor_extracts_pages_and_flags_empty_pages_for_ocr() -> None:
     assert extracted.pages[2].needs_ocr is False
     assert extracted.metadata["empty_page_numbers"] == [2]
     assert extracted.metadata["needs_ocr"] is True
+    assert extracted.metadata["ocr_status"] == "pending"
+
+
+def test_pdf_extractor_runs_ocr_only_on_empty_pages_and_reports_unavailability() -> None:
+    pdf_bytes = _build_pdf_bytes(
+        [
+            "Native text page.",
+            "",
+            "Another native text page.",
+        ]
+    )
+    ocr = _FakeOcrEngine(available=True, text="بند اسکن‌شده قرارداد")
+    extracted = PdfExtractor(ocr_engine=ocr, ocr_dpi=150).extract(pdf_bytes)
+
+    assert ocr.calls == 1
+    assert extracted.pages[0].ocr_applied is False
+    assert extracted.pages[1].ocr_applied is True
+    assert extracted.pages[1].needs_ocr is False
+    assert "بند اسکن‌شده" in extracted.pages[1].text
+    assert extracted.metadata["ocr_applied_pages"] == [2]
+    assert extracted.metadata["ocr_status"] == "applied"
+    assert extracted.metadata["needs_ocr"] is False
+
+    missing_ocr = _FakeOcrEngine(available=False)
+    fallback = PdfExtractor(ocr_engine=missing_ocr).extract(pdf_bytes)
+    assert missing_ocr.calls == 0
+    assert fallback.metadata["ocr_status"] == "unavailable"
+    assert fallback.metadata["needs_ocr"] is True
 
 
 def test_pdf_extractor_rejects_corrupted_bytes() -> None:
@@ -72,6 +164,68 @@ def test_pdf_extractor_rejects_corrupted_bytes() -> None:
         PdfExtractor().extract(b"%PDF-1.4 corrupted-binary-stream")
     assert exc_info.value.status_code == 422
     assert exc_info.value.error_code == "extraction_failed"
+
+
+def test_docx_extractor_preserves_headings_tables_and_bilingual_text() -> None:
+    extracted = DocxExtractor().extract(_build_docx_bytes())
+
+    assert extracted.document_type == DocumentType.DOCX
+    assert extracted.page_count == 1
+    assert extracted.metadata["title"] == "Vendor Policy"
+    assert extracted.metadata["table_count"] == 1
+    assert extracted.metadata["paragraph_count"] >= 4
+    text = extracted.pages[0].text
+    assert "# Section 1: Overview" in text
+    assert "Vendor: Alpha Cloud | Expiry: 2027-01-15" in text
+    assert "## ماده ۲: پشتیبانی" in text
+
+    chunks = StructurePreservingChunker(max_chars=240, overlap_chars=30).chunk_document(extracted)
+    assert any(c.section_title == "Section 1: Overview" for c in chunks)
+    assert any(c.section_title and "ماده 2" in c.section_title for c in chunks)
+
+    with pytest.raises(AppError) as bad_exc:
+        DocxExtractor().extract(b"not-a-valid-docx")
+    assert bad_exc.value.status_code == 422
+
+
+def test_xlsx_extractor_creates_logical_pages_per_sheet() -> None:
+    extracted = XlsxExtractor().extract(_build_xlsx_bytes())
+
+    assert extracted.document_type == DocumentType.XLSX
+    assert extracted.page_count == 2
+    assert extracted.metadata["sheet_names"] == ["Contracts", "گزارش"]
+    assert extracted.metadata["total_rows"] == 5
+    assert "# Sheet: Contracts" in extracted.pages[0].text
+    assert "Vendor: Alpha Cloud | Expiry Date: 2027-01-15 | Owner: ops@acme.example" in (
+        extracted.pages[0].text
+    )
+    assert "# Sheet: گزارش" in extracted.pages[1].text
+    assert "45000" in extracted.pages[1].text
+
+    chunks = StructurePreservingChunker(max_chars=300, overlap_chars=30).chunk_document(extracted)
+    assert {c.page_number for c in chunks} == {1, 2}
+    assert any(c.section_title == "Sheet: Contracts" for c in chunks)
+
+    with pytest.raises(AppError) as bad_exc:
+        XlsxExtractor().extract(b"corrupted-xlsx")
+    assert bad_exc.value.status_code == 422
+
+
+def test_csv_extractor_handles_delimiters_utf8_and_persian_cp1256() -> None:
+    csv_utf8 = "vendor;expiry_date;status\nAlpha Cloud;2027-01-15;active\n".encode("utf-8-sig")
+    extracted = CsvExtractor().extract(csv_utf8)
+
+    assert extracted.document_type == DocumentType.CSV
+    assert extracted.metadata["delimiter"] == ";"
+    assert extracted.metadata["row_count"] == 2
+    assert "vendor: Alpha Cloud | expiry_date: 2027-01-15 | status: active" in (
+        extracted.pages[0].text
+    )
+
+    csv_cp1256 = "نام,مقدار\nقرارداد فارسي,100\n".encode("cp1256")
+    legacy = CsvExtractor().extract(csv_cp1256)
+    assert legacy.metadata["encoding"] == "cp1256"
+    assert "قرارداد" in normalize_text(legacy.pages[0].text)
 
 
 def test_txt_extractor_handles_utf8_formfeed_and_cp1256() -> None:
@@ -91,13 +245,14 @@ def test_txt_extractor_handles_utf8_formfeed_and_cp1256() -> None:
     assert "فارسی" in normalize_text(legacy.pages[0].text)
 
 
-def test_extractor_registry_dispatches_and_rejects_unregistered_types() -> None:
+def test_extractor_registry_supports_all_formats_and_rejects_unregistered() -> None:
     registry = default_extractor_registry()
-    assert registry.supports(DocumentType.PDF) is True
-    assert registry.supports(DocumentType.TXT) is True
+    for doc_type in DocumentType:
+        assert registry.supports(doc_type) is True
 
+    limited = ExtractorRegistry({DocumentType.TXT: TxtExtractor()})
     with pytest.raises(AppError) as exc_info:
-        registry.extract(DocumentType.XLSX, b"dummy")
+        limited.extract(DocumentType.XLSX, b"dummy")
     assert exc_info.value.error_code == "extractor_not_available"
 
 
@@ -144,7 +299,6 @@ def test_chunker_splits_oversized_paragraph_with_overlap() -> None:
         assert chunk.language == "en"
         assert normalized_page[chunk.char_start : chunk.char_end] == chunk.content
 
-    # Consecutive oversized segments carry overlapping character spans.
     body_chunks = [c for c in chunks if "Sentence number" in c.content]
     assert len(body_chunks) >= 2
     assert body_chunks[1].char_start < body_chunks[0].char_end

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.exceptions import AppError, NotFoundError
 from app.db.tenant import TenantContext
+from app.ingestion.extractors import ExtractorRegistry, build_extractor_registry
 from app.ingestion.models import Document, DocumentChunk, DocumentStage, DocumentStatus
 from app.ingestion.pipeline import IngestionPipeline
 from app.ingestion.repository import DocumentChunkRepository, DocumentRepository
@@ -70,12 +71,14 @@ class DocumentService:
         storage: StorageBackend,
         settings: Settings,
         embedding_provider: EmbeddingProvider | None = None,
+        extractor_registry: ExtractorRegistry | None = None,
     ) -> None:
         self._session = session
         self._tenant = tenant
         self._storage = storage
         self._settings = settings
         self._embedding_provider = embedding_provider
+        self._extractor_registry = extractor_registry or build_extractor_registry(settings)
         self._repo = DocumentRepository(session=session, tenant=tenant)
         self._chunk_repo = DocumentChunkRepository(session=session, tenant=tenant)
         self._audit = AuditService(session=session, tenant=tenant)
@@ -175,6 +178,7 @@ class DocumentService:
             tenant=self._tenant,
             storage=self._storage,
             embedding_provider=self._embedding_provider,
+            extractor_registry=self._extractor_registry,
         )
         document = await pipeline.ingest_document(document_id)
         return _to_document_response(document)
