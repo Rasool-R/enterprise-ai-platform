@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
 from app.api.middleware import RequestContextMiddleware
+from app.api.routes.analysis import router as analysis_router
 from app.api.routes.approvals import router as approvals_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.conversations import router as conversations_router
@@ -122,6 +123,7 @@ def create_app(
     application.include_router(jobs_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(rag_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(conversations_router, prefix=resolved_settings.api_v1_prefix)
+    application.include_router(analysis_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(tools_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(workflows_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(approvals_router, prefix=resolved_settings.api_v1_prefix)
