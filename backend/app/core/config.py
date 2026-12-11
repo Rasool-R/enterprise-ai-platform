@@ -82,6 +82,10 @@ class Settings(BaseSettings):
     rag_reranker_api_key: str = ""
     rag_reranker_model: str = Field(default="bge-reranker-v2-m3", min_length=1)
     rag_reranker_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
+    rag_max_context_tokens: int = Field(default=3000, ge=256, le=32000)
+    rag_enable_followup_rewrite: bool = True
+    conversation_max_window_messages: int = Field(default=6, ge=2, le=40)
+    conversation_max_memory_tokens: int = Field(default=600, ge=128, le=8000)
 
     log_level: LogLevel = "INFO"
     log_format: LogFormat = "json"
@@ -132,6 +136,8 @@ class Settings(BaseSettings):
             raise ValueError("Production JWT_SECRET_KEY cannot use the default local secret.")
         if self.rag_default_top_k > self.rag_max_top_k:
             raise ValueError("RAG_DEFAULT_TOP_K cannot exceed RAG_MAX_TOP_K.")
+        if self.conversation_max_memory_tokens >= self.rag_max_context_tokens:
+            raise ValueError("CONVERSATION_MAX_MEMORY_TOKENS must be below RAG_MAX_CONTEXT_TOKENS.")
         return self
 
     @property

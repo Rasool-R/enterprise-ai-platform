@@ -1,4 +1,4 @@
-"""Pydantic request and response schemas for grounded dense, keyword, and hybrid RAG."""
+"""Pydantic request and response schemas for grounded RAG and multi-turn queries."""
 
 import uuid
 from typing import Literal
@@ -9,7 +9,7 @@ RetrievalMode = Literal["dense", "keyword", "hybrid"]
 
 
 class RagQueryRequest(BaseModel):
-    """Input payload for a tenant-scoped RAG question."""
+    """Input payload for a single-turn or conversation-backed tenant RAG question."""
 
     query: str = Field(min_length=2, max_length=2000)
     top_k: int | None = Field(default=None, ge=1, le=50)
@@ -17,6 +17,8 @@ class RagQueryRequest(BaseModel):
     document_ids: list[uuid.UUID] | None = Field(default=None, max_length=50)
     retrieval_mode: RetrievalMode | None = None
     use_reranker: bool | None = None
+    conversation_id: uuid.UUID | None = None
+    rewrite_followup: bool | None = None
 
     @field_validator("query")
     @classmethod
@@ -44,7 +46,7 @@ class RagCitation(BaseModel):
 
 
 class RagUsageSummary(BaseModel):
-    """Combined embedding and LLM token/cost accounting for one RAG call."""
+    """Combined embedding, rewrite, and LLM token/cost accounting for one RAG call."""
 
     embedding_tokens: int
     prompt_tokens: int
@@ -54,7 +56,7 @@ class RagUsageSummary(BaseModel):
 
 
 class RagQueryResponse(BaseModel):
-    """Citation-grounded answer payload with explicit evidence sufficiency flags."""
+    """Citation-grounded answer payload with prompt provenance and memory metadata."""
 
     answer: str
     grounded: bool
@@ -63,6 +65,11 @@ class RagQueryResponse(BaseModel):
     retrieved_chunks_count: int
     retrieval_mode: RetrievalMode = "dense"
     reranked: bool = False
+    conversation_id: uuid.UUID | None = None
+    rewritten_query: str | None = None
+    prompt_id: str = "rag_grounded_qa"
+    prompt_version: str = "1.0.0"
+    context_tokens_used: int = 0
     model: str | None
     embedding_model: str
     usage: RagUsageSummary

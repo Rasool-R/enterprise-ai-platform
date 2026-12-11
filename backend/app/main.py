@@ -11,6 +11,7 @@ from app import __version__
 from app.api.middleware import RequestContextMiddleware
 from app.api.routes.approvals import router as approvals_router
 from app.api.routes.auth import router as auth_router
+from app.api.routes.conversations import router as conversations_router
 from app.api.routes.documents import router as documents_router
 from app.api.routes.health import router as health_router
 from app.api.routes.jobs import router as jobs_router
@@ -120,6 +121,7 @@ def create_app(
     application.include_router(documents_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(jobs_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(rag_router, prefix=resolved_settings.api_v1_prefix)
+    application.include_router(conversations_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(tools_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(workflows_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(approvals_router, prefix=resolved_settings.api_v1_prefix)
