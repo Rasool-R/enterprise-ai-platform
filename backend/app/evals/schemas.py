@@ -152,3 +152,30 @@ class EvaluationReport(BaseModel):
     all_targets_passed: bool
     rag_results: list[RagEvalCaseResult]
     agent_results: list[AgentEvalCaseResult]
+
+
+class AblationConfigResult(BaseModel):
+    """Measured retrieval and grounding metrics for one ablation configuration."""
+
+    config_name: str
+    retrieval_mode: Literal["dense", "keyword", "hybrid"]
+    reranker_model: str
+    recall_at_5: float
+    mrr: float
+    citation_correctness: float
+    unanswerable_refusal_rate: float
+    latency_p95_ms: float
+    avg_cost_usd_per_query: float
+    delta_recall_vs_dense: float
+    delta_mrr_vs_dense: float
+
+
+class AblationReport(BaseModel):
+    """Comparative ablation report evaluating retrieval and reranking optimizations."""
+
+    dataset_id: str
+    dataset_version: str
+    embedding_model: str
+    llm_model: str
+    baseline_config: str
+    results: list[AblationConfigResult]

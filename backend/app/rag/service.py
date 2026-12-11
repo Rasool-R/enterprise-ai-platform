@@ -1,4 +1,4 @@
-"""Grounded RAG orchestration with insufficient-evidence gating and citation verification."""
+"""Grounded RAG orchestration with dense/keyword/hybrid RRF retrieval and reranking."""
 
 import time
 
@@ -10,14 +10,28 @@ from app.db.tenant import TenantContext
 from app.ingestion.normalizer import detect_language, normalize_text
 from app.llm.chat import LLMProvider
 from app.llm.embeddings import EmbeddingProvider
+from app.rag.fusion import fuse_reciprocal_rank
 from app.rag.prompts import (
     INSUFFICIENT_EVIDENCE_TOKEN,
     build_rag_messages,
     extract_cited_indices,
     insufficient_evidence_message,
 )
-from app.rag.retriever import ChunkRetriever, PgVectorDenseRetriever, RetrievedChunk
-from app.rag.schemas import RagCitation, RagQueryRequest, RagQueryResponse, RagUsageSummary
+from app.rag.reranker import ChunkReranker
+from app.rag.retriever import (
+    ChunkRetriever,
+    KeywordRetriever,
+    PgVectorDenseRetriever,
+    PgVectorKeywordRetriever,
+    RetrievedChunk,
+)
+from app.rag.schemas import (
+    RagCitation,
+    RagQueryRequest,
+    RagQueryResponse,
+    RagUsageSummary,
+    RetrievalMode,
+)
 from app.tenants.audit import AuditService
 
 _MAX_EXCERPT_CHARS = 240
@@ -46,7 +60,7 @@ def _to_citation(citation_index: int, chunk: RetrievedChunk) -> RagCitation:
 
 
 class RagService:
-    """Executes tenant-scoped dense retrieval, evidence gating, and cited generation."""
+    """Executes tenant-scoped dense, keyword, or hybrid RRF retrieval with reranking and gating."""
 
     def __init__(
         self,
@@ -57,6 +71,8 @@ class RagService:
         embedding_provider: EmbeddingProvider,
         llm_provider: LLMProvider,
         retriever: ChunkRetriever | None = None,
+        keyword_retriever: KeywordRetriever | None = None,
+        reranker: ChunkReranker | None = None,
         metrics: MetricsCollector | None = None,
     ) -> None:
         self._session = session
@@ -64,12 +80,30 @@ class RagService:
         self._settings = settings
         self._embeddings = embedding_provider
         self._llm = llm_provider
-        self._retriever = retriever or PgVectorDenseRetriever(session=session, tenant=tenant)
+        if retriever is None and keyword_retriever is None:
+            self._retriever: ChunkRetriever = PgVectorDenseRetriever(
+                session=session,
+                tenant=tenant,
+            )
+            self._keyword_retriever: KeywordRetriever | None = PgVectorKeywordRetriever(
+                session=session,
+                tenant=tenant,
+            )
+        else:
+            self._retriever = retriever or PgVectorDenseRetriever(session=session, tenant=tenant)
+            self._keyword_retriever = keyword_retriever
+        self._reranker = reranker
         self._metrics = metrics
         self._audit = AuditService(session=session, tenant=tenant)
 
+    def _resolve_retrieval_mode(self, requested: RetrievalMode | None) -> RetrievalMode:
+        mode: RetrievalMode = requested or self._settings.rag_retrieval_mode
+        if mode in {"hybrid", "keyword"} and self._keyword_retriever is None:
+            return "dense"
+        return mode
+
     async def query(self, request: RagQueryRequest) -> RagQueryResponse:
-        """Retrieve relevant chunks, enforce grounding, and return cited answer."""
+        """Retrieve relevant chunks, optionally rerank, enforce grounding, and cite sources."""
         started = time.perf_counter()
         normalized_query = normalize_text(request.query)
         query_lang = detect_language(normalized_query)
@@ -83,36 +117,86 @@ class RagService:
             if request.min_score is not None
             else self._settings.rag_min_similarity_score
         )
-
-        embed_result = await self._embeddings.embed_texts([normalized_query])
-        query_vector = embed_result.vectors[0]
-
-        retrieved = await self._retriever.retrieve(
-            query_vector=query_vector,
-            embedding_model=embed_result.model_name,
-            embedding_version=embed_result.model_version,
-            embedding_dim=embed_result.dimension,
-            top_k=effective_top_k,
-            min_score=effective_min_score,
-            document_ids=request.document_ids,
+        effective_mode = self._resolve_retrieval_mode(request.retrieval_mode)
+        should_rerank = self._reranker is not None and (
+            request.use_reranker if request.use_reranker is not None else True
         )
+
+        # Fetch a wider candidate pool when fusing or reranking, bounded by rag_max_top_k.
+        needs_pool = effective_mode == "hybrid" or should_rerank
+        candidate_k = (
+            min(effective_top_k * 2, self._settings.rag_max_top_k)
+            if needs_pool
+            else effective_top_k
+        )
+
+        embedding_tokens = 0
+        embedding_cost = 0.0
+        embedding_model = self._embeddings.model_name
+
+        dense_hits: list[RetrievedChunk] = []
+        keyword_hits: list[RetrievedChunk] = []
+
+        if effective_mode in {"dense", "hybrid"}:
+            embed_result = await self._embeddings.embed_texts([normalized_query])
+            embedding_tokens = embed_result.prompt_tokens
+            embedding_cost = embed_result.estimated_cost_usd
+            embedding_model = embed_result.model_name
+            dense_hits = await self._retriever.retrieve(
+                query_vector=embed_result.vectors[0],
+                embedding_model=embed_result.model_name,
+                embedding_version=embed_result.model_version,
+                embedding_dim=embed_result.dimension,
+                top_k=candidate_k,
+                min_score=effective_min_score,
+                document_ids=request.document_ids,
+            )
+
+        if effective_mode in {"keyword", "hybrid"} and self._keyword_retriever is not None:
+            keyword_hits = await self._keyword_retriever.retrieve_keyword(
+                query_text=normalized_query,
+                top_k=candidate_k,
+                document_ids=request.document_ids,
+            )
+
+        if effective_mode == "hybrid":
+            candidates = fuse_reciprocal_rank(
+                [dense_hits, keyword_hits],
+                k=self._settings.rag_rrf_k,
+                top_k=candidate_k if should_rerank else effective_top_k,
+            )
+        elif effective_mode == "keyword":
+            candidates = keyword_hits[: candidate_k if should_rerank else effective_top_k]
+        else:
+            candidates = dense_hits[: candidate_k if should_rerank else effective_top_k]
+
+        reranked = False
+        if should_rerank and self._reranker is not None and candidates:
+            retrieved = await self._reranker.rerank(
+                query=normalized_query,
+                chunks=candidates,
+                top_n=effective_top_k,
+            )
+            reranked = True
+        else:
+            retrieved = candidates[:effective_top_k]
 
         if not retrieved:
             duration_seconds = time.perf_counter() - started
             latency_ms = round(duration_seconds * 1000.0, 2)
             usage = RagUsageSummary(
-                embedding_tokens=embed_result.prompt_tokens,
+                embedding_tokens=embedding_tokens,
                 prompt_tokens=0,
                 completion_tokens=0,
-                total_tokens=embed_result.prompt_tokens,
-                estimated_cost_usd=embed_result.estimated_cost_usd,
+                total_tokens=embedding_tokens,
+                estimated_cost_usd=embedding_cost,
             )
             if self._metrics is not None:
                 self._metrics.record_rag_query(
                     grounded=False,
                     retrieved_count=0,
                     duration_seconds=duration_seconds,
-                    embedding_model=embed_result.model_name,
+                    embedding_model=embedding_model,
                     llm_model=None,
                     embedding_tokens=usage.embedding_tokens,
                     prompt_tokens=0,
@@ -124,8 +208,10 @@ class RagService:
                 cited_count=0,
                 grounded=False,
                 insufficient_evidence=True,
+                retrieval_mode=effective_mode,
+                reranked=reranked,
                 llm_model=None,
-                embedding_model=embed_result.model_name,
+                embedding_model=embedding_model,
                 usage=usage,
                 latency_ms=latency_ms,
             )
@@ -135,8 +221,10 @@ class RagService:
                 insufficient_evidence=True,
                 citations=[],
                 retrieved_chunks_count=0,
+                retrieval_mode=effective_mode,
+                reranked=reranked,
                 model=None,
-                embedding_model=embed_result.model_name,
+                embedding_model=embedding_model,
                 usage=usage,
                 latency_ms=latency_ms,
             )
@@ -171,15 +259,12 @@ class RagService:
 
         duration_seconds = time.perf_counter() - started
         latency_ms = round(duration_seconds * 1000.0, 2)
-        total_cost = round(
-            embed_result.estimated_cost_usd + completion.usage.estimated_cost_usd,
-            8,
-        )
+        total_cost = round(embedding_cost + completion.usage.estimated_cost_usd, 8)
         usage = RagUsageSummary(
-            embedding_tokens=embed_result.prompt_tokens,
+            embedding_tokens=embedding_tokens,
             prompt_tokens=completion.usage.prompt_tokens,
             completion_tokens=completion.usage.completion_tokens,
-            total_tokens=embed_result.prompt_tokens + completion.usage.total_tokens,
+            total_tokens=embedding_tokens + completion.usage.total_tokens,
             estimated_cost_usd=total_cost,
         )
         if self._metrics is not None:
@@ -187,7 +272,7 @@ class RagService:
                 grounded=grounded,
                 retrieved_count=len(retrieved),
                 duration_seconds=duration_seconds,
-                embedding_model=embed_result.model_name,
+                embedding_model=embedding_model,
                 llm_model=completion.model,
                 embedding_tokens=usage.embedding_tokens,
                 prompt_tokens=usage.prompt_tokens,
@@ -199,8 +284,10 @@ class RagService:
             cited_count=len(citations),
             grounded=grounded,
             insufficient_evidence=insufficient_evidence,
+            retrieval_mode=effective_mode,
+            reranked=reranked,
             llm_model=completion.model,
-            embedding_model=embed_result.model_name,
+            embedding_model=embedding_model,
             usage=usage,
             latency_ms=latency_ms,
         )
@@ -211,8 +298,10 @@ class RagService:
             insufficient_evidence=insufficient_evidence,
             citations=citations,
             retrieved_chunks_count=len(retrieved),
+            retrieval_mode=effective_mode,
+            reranked=reranked,
             model=completion.model,
-            embedding_model=embed_result.model_name,
+            embedding_model=embedding_model,
             usage=usage,
             latency_ms=latency_ms,
         )
@@ -224,6 +313,8 @@ class RagService:
         cited_count: int,
         grounded: bool,
         insufficient_evidence: bool,
+        retrieval_mode: RetrievalMode,
+        reranked: bool,
         llm_model: str | None,
         embedding_model: str,
         usage: RagUsageSummary,
@@ -237,6 +328,8 @@ class RagService:
                 "cited_chunks_count": cited_count,
                 "grounded": grounded,
                 "insufficient_evidence": insufficient_evidence,
+                "retrieval_mode": retrieval_mode,
+                "reranked": reranked,
                 "llm_model": llm_model,
                 "embedding_model": embedding_model,
                 "total_tokens": usage.total_tokens,

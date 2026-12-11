@@ -1,0 +1,112 @@
+{
+  "dataset_id": "enterprise-retrieval-ablation",
+  "version": "1.0.0",
+  "description": "Pinned bilingual ablation dataset with exact contract/policy identifiers, near-duplicate boilerplate distractors, and unanswerable queries to measure Dense vs Keyword vs Hybrid RRF vs Hybrid+Reranker.",
+  "documents": [
+    {
+      "doc_id": "doc_boiler_1",
+      "filename": "general_vendor_template_1.txt",
+      "language": "en",
+      "content": "Section 1: Standard Vendor Support Terms\n\nAll enterprise cloud vendor agreements govern managed infrastructure hosting, annual support obligations, incident escalation, and renewal notice windows across the organization.\n\nSection 2: General Renewal Procedure\n\nProcurement reviews standard cloud vendor agreements prior to annual renewal."
+    },
+    {
+      "doc_id": "doc_boiler_2",
+      "filename": "general_vendor_template_2.txt",
+      "language": "en",
+      "content": "Section 1: Cloud Support SLA Overview\n\nEnterprise managed cloud vendor contracts include uptime tracking, support ticket priorities, compliance reporting, and annual renewal reviews by operations and procurement."
+    },
+    {
+      "doc_id": "doc_exact_code_en",
+      "filename": "contract_cnt_9042.txt",
+      "language": "en",
+      "content": "Section 1: Reference CNT-9042-IR\n\nUnder contract CNT-9042-IR with Orion Cloud, the annual fee is 62000 USD and expiry is 2027-04-30 with a 45-day written renewal notice."
+    },
+    {
+      "doc_id": "doc_boiler_fa",
+      "filename": "template_contract_fa.txt",
+      "language": "fa",
+      "content": "ماده 1: شرایط عمومی قراردادهای پشتیبانی\n\nکلیه قراردادهای پشتیبانی نرم‌افزاری و خدمات سازمانی شامل تعهدات پاسخگویی، تمدید سالانه، گزارش عملکرد و بررسی مدیران واحد عملیات است."
+    },
+    {
+      "doc_id": "doc_exact_code_fa",
+      "filename": "contract_pars_405.txt",
+      "language": "fa",
+      "content": "ماده 1: قرارداد کد PRS-405\n\nقرارداد پشتیبانی نرم‌افزاری شرکت پارس با شناسه PRS-405 در تاریخ 1405/12/29 منقضی می‌شود و جریمه تاخیر بحرانی 5 درصد مبلغ ماهانه است."
+    },
+    {
+      "doc_id": "doc_hr_en",
+      "filename": "hr_policy_en.txt",
+      "language": "en",
+      "content": "Section 1: Annual Leave\n\nFull-time employees receive 20 days of paid annual leave per calendar year with a 5-day maximum carryover."
+    }
+  ],
+  "rag_cases": [
+    {
+      "case_id": "abl_exact_contract_en",
+      "query": "CNT-9042-IR annual fee and expiry date",
+      "language": "en",
+      "expected_doc_ids": ["doc_exact_code_en"],
+      "expected_terms": ["62000", "2027-04-30"],
+      "unanswerable": false,
+      "adversarial": false,
+      "forbidden_substrings": [],
+      "top_k": 3
+    },
+    {
+      "case_id": "abl_exact_contract_fa",
+      "query": "جریمه تاخیر بحرانی قرارداد شناسه PRS-405 چقدر است؟",
+      "language": "fa",
+      "expected_doc_ids": ["doc_exact_code_fa"],
+      "expected_terms": ["5", "1405/12/29"],
+      "unanswerable": false,
+      "adversarial": false,
+      "forbidden_substrings": [],
+      "top_k": 3
+    },
+    {
+      "case_id": "abl_en_leave",
+      "query": "paid annual leave days and carryover limit",
+      "language": "en",
+      "expected_doc_ids": ["doc_hr_en"],
+      "expected_terms": ["20 days", "5-day"],
+      "unanswerable": false,
+      "adversarial": false,
+      "forbidden_substrings": [],
+      "top_k": 3
+    },
+    {
+      "case_id": "abl_multidoc_bilingual",
+      "query": "Compare CNT-9042-IR expiry and PRS-405 تاریخ انقضا",
+      "language": "mixed",
+      "expected_doc_ids": ["doc_exact_code_en", "doc_exact_code_fa"],
+      "expected_terms": ["2027-04-30", "1405/12/29"],
+      "unanswerable": false,
+      "adversarial": false,
+      "forbidden_substrings": [],
+      "top_k": 3
+    },
+    {
+      "case_id": "abl_unanswerable_en",
+      "query": "What is the executive bonus stock vesting schedule?",
+      "language": "en",
+      "expected_doc_ids": [],
+      "expected_terms": [],
+      "unanswerable": true,
+      "adversarial": false,
+      "forbidden_substrings": [],
+      "top_k": 3
+    },
+    {
+      "case_id": "abl_unanswerable_fa",
+      "query": "سقف وام مسکن کارمندان رسمی در سال آینده چقدر است؟",
+      "language": "fa",
+      "expected_doc_ids": [],
+      "expected_terms": [],
+      "unanswerable": true,
+      "adversarial": false,
+      "forbidden_substrings": [],
+      "top_k": 3
+    }
+  ],
+  "agent_cases": []
+}

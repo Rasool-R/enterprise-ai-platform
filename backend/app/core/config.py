@@ -9,6 +9,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 Environment = Literal["development", "test", "staging", "production"]
 LogFormat = Literal["json", "console"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+RetrievalModeSetting = Literal["dense", "keyword", "hybrid"]
+RerankerProviderSetting = Literal["none", "lexical", "http"]
 
 _DEFAULT_DEV_JWT_SECRET = "dev-only-insecure-jwt-secret-change-me-32b"  # noqa: S105
 
@@ -73,6 +75,13 @@ class Settings(BaseSettings):
     rag_default_top_k: int = Field(default=5, ge=1, le=20)
     rag_max_top_k: int = Field(default=20, ge=1, le=50)
     rag_min_similarity_score: float = Field(default=0.25, ge=-1.0, le=1.0)
+    rag_retrieval_mode: RetrievalModeSetting = "hybrid"
+    rag_rrf_k: int = Field(default=60, ge=1, le=500)
+    rag_reranker_provider: RerankerProviderSetting = "lexical"
+    rag_reranker_api_base_url: str = ""
+    rag_reranker_api_key: str = ""
+    rag_reranker_model: str = Field(default="bge-reranker-v2-m3", min_length=1)
+    rag_reranker_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
 
     log_level: LogLevel = "INFO"
     log_format: LogFormat = "json"

@@ -1,0 +1,61 @@
+{
+  "dataset_id": "enterprise-retrieval-ablation",
+  "dataset_version": "1.0.0",
+  "embedding_model": "offline-multilingual-lexical",
+  "llm_model": "offline-grounded-eval",
+  "baseline_config": "dense_baseline",
+  "results": [
+    {
+      "config_name": "dense_baseline",
+      "retrieval_mode": "dense",
+      "reranker_model": "none",
+      "recall_at_5": 1.0,
+      "mrr": 1.0,
+      "citation_correctness": 1.0,
+      "unanswerable_refusal_rate": 1.0,
+      "latency_p95_ms": 0.36,
+      "avg_cost_usd_per_query": 0.00004954,
+      "delta_recall_vs_dense": 0.0,
+      "delta_mrr_vs_dense": 0.0
+    },
+    {
+      "config_name": "keyword_fts",
+      "retrieval_mode": "keyword",
+      "reranker_model": "none",
+      "recall_at_5": 1.0,
+      "mrr": 1.0,
+      "citation_correctness": 1.0,
+      "unanswerable_refusal_rate": 1.0,
+      "latency_p95_ms": 0.43,
+      "avg_cost_usd_per_query": 0.0000494,
+      "delta_recall_vs_dense": 0.0,
+      "delta_mrr_vs_dense": 0.0
+    },
+    {
+      "config_name": "hybrid_rrf",
+      "retrieval_mode": "hybrid",
+      "reranker_model": "none",
+      "recall_at_5": 1.0,
+      "mrr": 1.0,
+      "citation_correctness": 1.0,
+      "unanswerable_refusal_rate": 1.0,
+      "latency_p95_ms": 0.62,
+      "avg_cost_usd_per_query": 0.00004954,
+      "delta_recall_vs_dense": 0.0,
+      "delta_mrr_vs_dense": 0.0
+    },
+    {
+      "config_name": "hybrid_rrf_rerank",
+      "retrieval_mode": "hybrid",
+      "reranker_model": "lexical-cross-term-v1",
+      "recall_at_5": 1.0,
+      "mrr": 1.0,
+      "citation_correctness": 1.0,
+      "unanswerable_refusal_rate": 1.0,
+      "latency_p95_ms": 0.78,
+      "avg_cost_usd_per_query": 0.00004954,
+      "delta_recall_vs_dense": 0.0,
+      "delta_mrr_vs_dense": 0.0
+    }
+  ]
+}

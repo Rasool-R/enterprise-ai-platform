@@ -1,8 +1,11 @@
-"""Pydantic request and response schemas for grounded RAG queries."""
+"""Pydantic request and response schemas for grounded dense, keyword, and hybrid RAG."""
 
 import uuid
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
+
+RetrievalMode = Literal["dense", "keyword", "hybrid"]
 
 
 class RagQueryRequest(BaseModel):
@@ -12,6 +15,8 @@ class RagQueryRequest(BaseModel):
     top_k: int | None = Field(default=None, ge=1, le=50)
     min_score: float | None = Field(default=None, ge=-1.0, le=1.0)
     document_ids: list[uuid.UUID] | None = Field(default=None, max_length=50)
+    retrieval_mode: RetrievalMode | None = None
+    use_reranker: bool | None = None
 
     @field_validator("query")
     @classmethod
@@ -56,6 +61,8 @@ class RagQueryResponse(BaseModel):
     insufficient_evidence: bool
     citations: list[RagCitation]
     retrieved_chunks_count: int
+    retrieval_mode: RetrievalMode = "dense"
+    reranked: bool = False
     model: str | None
     embedding_model: str
     usage: RagUsageSummary

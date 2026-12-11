@@ -28,6 +28,7 @@ from app.core.readiness import DefaultReadinessChecker, ReadinessChecker
 from app.db.session import create_db_engine, create_session_factory
 from app.llm.chat import LLMProvider, build_llm_provider
 from app.llm.embeddings import EmbeddingProvider, build_embedding_provider
+from app.rag.reranker import ChunkReranker, build_reranker
 from app.storage.base import StorageBackend
 from app.storage.local import LocalStorageBackend
 from app.tools.builtins import default_tool_registry
@@ -46,6 +47,7 @@ def create_app(
     tool_registry: ToolRegistry | None = None,
     metrics: MetricsCollector | None = None,
     ingestion_dispatcher: IngestionJobDispatcher | None = None,
+    reranker: ChunkReranker | None = None,
 ) -> FastAPI:
     """Build and configure the FastAPI application instance."""
     resolved_settings = settings or get_settings()
@@ -62,6 +64,7 @@ def create_app(
     resolved_llm = llm_provider or build_llm_provider(resolved_settings)
     resolved_tools = tool_registry or default_tool_registry(metrics=resolved_metrics)
     resolved_dispatcher = ingestion_dispatcher or CeleryIngestionDispatcher()
+    resolved_reranker = reranker if reranker is not None else build_reranker(resolved_settings)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -92,6 +95,7 @@ def create_app(
     application.state.llm_provider = resolved_llm
     application.state.tool_registry = resolved_tools
     application.state.ingestion_dispatcher = resolved_dispatcher
+    application.state.reranker = resolved_reranker
     application.state.readiness_checker = readiness_checker or DefaultReadinessChecker(
         database_url=resolved_settings.database_url,
         redis_url=resolved_settings.redis_url,
