@@ -11,11 +11,11 @@ import { ApprovalsPage } from "../ApprovalsPage";
 import { AuthPage } from "../AuthPage";
 import { ChatPage } from "../ChatPage";
 
-function setMockSession(role: StoredSession["organization"]["role"]) {
+function setMockSession(role: StoredSession["organization"]["role"], userId = "u-1") {
   saveStoredSession({
     accessToken: "test-access-token",
     refreshToken: "test-refresh-token",
-    user: { id: "u-1", email: "user@acme.example", full_name: "Test User" },
+    user: { id: userId, email: "user@acme.example", full_name: "Test User" },
     organization: { id: "org-1", name: "Acme Corp", slug: "acme", role },
   });
 }
@@ -27,38 +27,50 @@ describe("Frontend console pages", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders grounded citations and source viewer excerpt in ChatPage", async () => {
+  it("streams grounded citations, rewritten query, and source excerpt in ChatPage", async () => {
     vi.spyOn(apiClient, "listDocuments").mockResolvedValue([]);
-    vi.spyOn(apiClient, "queryRag").mockResolvedValue({
-      answer: "Full-time staff receive 20 days of annual leave [1].",
-      grounded: true,
-      insufficient_evidence: false,
-      citations: [
-        {
-          citation_index: 1,
-          document_id: "doc-1",
-          filename: "hr_policy.pdf",
-          chunk_id: "chunk-1",
-          chunk_index: 0,
-          page_number: 2,
-          section_title: "Section 1: Annual Leave",
-          char_start: 0,
-          char_end: 58,
-          score: 0.94,
-          excerpt: "Full-time employees receive 20 days of paid annual leave.",
+    vi.spyOn(apiClient, "listConversations").mockResolvedValue([]);
+    vi.spyOn(apiClient, "streamRagQuery").mockImplementation(async (_payload, callbacks) => {
+      callbacks?.onStatus?.("streaming");
+      callbacks?.onDelta?.("Full-time staff receive 20 days of annual leave [1].");
+      return {
+        answer: "Full-time staff receive 20 days of annual leave [1].",
+        grounded: true,
+        insufficient_evidence: false,
+        citations: [
+          {
+            citation_index: 1,
+            document_id: "doc-1",
+            filename: "hr_policy.pdf",
+            chunk_id: "chunk-1",
+            chunk_index: 0,
+            page_number: 2,
+            section_title: "Section 1: Annual Leave",
+            char_start: 0,
+            char_end: 58,
+            score: 0.94,
+            excerpt: "Full-time employees receive 20 days of paid annual leave.",
+          },
+        ],
+        retrieved_chunks_count: 1,
+        retrieval_mode: "hybrid",
+        reranked: true,
+        conversation_id: null,
+        rewritten_query: "Annual leave days for full-time staff",
+        prompt_id: "rag_grounded_qa",
+        prompt_version: "1.0.0",
+        context_tokens_used: 95,
+        model: "gpt-4o-mini",
+        embedding_model: "text-embedding-3-small",
+        usage: {
+          embedding_tokens: 12,
+          prompt_tokens: 120,
+          completion_tokens: 18,
+          total_tokens: 150,
+          estimated_cost_usd: 0.00003,
         },
-      ],
-      retrieved_chunks_count: 1,
-      model: "gpt-4o-mini",
-      embedding_model: "text-embedding-3-small",
-      usage: {
-        embedding_tokens: 12,
-        prompt_tokens: 120,
-        completion_tokens: 18,
-        total_tokens: 150,
-        estimated_cost_usd: 0.00003,
-      },
-      latency_ms: 42.5,
+        latency_ms: 42.5,
+      };
     });
 
     const user = userEvent.setup();
@@ -71,6 +83,8 @@ describe("Frontend console pages", () => {
       await screen.findByText(/Full-time staff receive 20 days of annual leave/i),
     ).toBeInTheDocument();
     expect(screen.getByText("Grounded Answer")).toBeInTheDocument();
+    expect(screen.getByText(/rag_grounded_qa@1\.0\.0/i)).toBeInTheDocument();
+    expect(screen.getByText(/Rewritten search: Annual leave days/i)).toBeInTheDocument();
     expect(
       screen.getByText("Full-time employees receive 20 days of paid annual leave."),
     ).toBeInTheDocument();
@@ -78,12 +92,20 @@ describe("Frontend console pages", () => {
 
   it("displays insufficient evidence warning when RAG returns ungrounded refusal", async () => {
     vi.spyOn(apiClient, "listDocuments").mockResolvedValue([]);
-    vi.spyOn(apiClient, "queryRag").mockResolvedValue({
+    vi.spyOn(apiClient, "listConversations").mockResolvedValue([]);
+    vi.spyOn(apiClient, "streamRagQuery").mockResolvedValue({
       answer: "Insufficient evidence was found in the organization's indexed documents.",
       grounded: false,
       insufficient_evidence: true,
       citations: [],
       retrieved_chunks_count: 0,
+      retrieval_mode: "hybrid",
+      reranked: false,
+      conversation_id: null,
+      rewritten_query: null,
+      prompt_id: "rag_grounded_qa",
+      prompt_version: "1.0.0",
+      context_tokens_used: 0,
       model: null,
       embedding_model: "text-embedding-3-small",
       usage: {
@@ -105,20 +127,26 @@ describe("Frontend console pages", () => {
     expect(await screen.findByText("Insufficient Evidence")).toBeInTheDocument();
   });
 
-  it("allows approver to approve pending HITL request and hides action buttons from members", async () => {
+  it("passes payload_hash on approve, disables expired requests, and lets requester cancel", async () => {
+    const hashValue = "a".repeat(64);
     const pendingItem = {
       id: "apr-1",
       organization_id: "org-1",
       workflow_run_id: "wf-1",
-      requested_by_user_id: "u-2",
+      requested_by_user_id: "u-requester",
       decided_by_user_id: null,
+      cancelled_by_user_id: null,
       tool_name: "create_compliance_ticket",
       risk_level: "high_impact" as const,
       tool_arguments: { title: "Renew SLA", priority: "high" },
+      payload_hash: hashValue,
       rationale: "Contract expires soon.",
       status: "pending" as const,
+      expires_at: "2026-12-20T10:00:00Z",
+      is_expired: false,
       decision_comment: null,
       decided_at: null,
+      cancelled_at: null,
       execution_result: null,
       created_at: "2026-12-09T10:00:00Z",
       updated_at: "2026-12-09T10:00:00Z",
@@ -130,7 +158,8 @@ describe("Frontend console pages", () => {
       workflow_run: {
         id: "wf-1",
         organization_id: "org-1",
-        created_by_user_id: "u-2",
+        created_by_user_id: "u-requester",
+        idempotency_key: null,
         status: "completed",
         goal: "Renew SLA",
         max_steps: 5,
@@ -144,8 +173,28 @@ describe("Frontend console pages", () => {
         updated_at: "2026-12-09T10:01:00Z",
       },
     });
+    const cancelSpy = vi.spyOn(apiClient, "cancelApprovalRequest").mockResolvedValue({
+      approval: { ...pendingItem, status: "cancelled" },
+      workflow_run: {
+        id: "wf-1",
+        organization_id: "org-1",
+        created_by_user_id: "u-requester",
+        idempotency_key: null,
+        status: "cancelled",
+        goal: "Renew SLA",
+        max_steps: 5,
+        current_step: 1,
+        final_answer: "Cancelled.",
+        error_message: null,
+        steps: [],
+        usage_summary: {},
+        pending_approval: null,
+        created_at: "2026-12-09T10:00:00Z",
+        updated_at: "2026-12-09T10:01:00Z",
+      },
+    });
 
-    setMockSession("approver");
+    setMockSession("approver", "u-approver");
     const user = userEvent.setup();
     const { unmount } = render(
       <AuthProvider>
@@ -154,17 +203,18 @@ describe("Frontend console pages", () => {
     );
 
     expect(await screen.findByText("create_compliance_ticket")).toBeInTheDocument();
+    expect(screen.getByText(/SHA-256: aaaaaaaaaaaaaaaa/i)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /approve & execute/i }));
 
     await waitFor(() => {
-      expect(approveSpy).toHaveBeenCalledWith("apr-1", undefined);
+      expect(approveSpy).toHaveBeenCalledWith("apr-1", undefined, hashValue);
     });
     unmount();
 
-    // Member sees read-only notice without approve/reject controls.
+    // Requester (member role) cannot approve, but can cancel their own pending request.
     listSpy.mockResolvedValue([pendingItem]);
-    setMockSession("member");
-    render(
+    setMockSession("member", "u-requester");
+    const { unmount: unmountMember } = render(
       <AuthProvider>
         <ApprovalsPage />
       </AuthProvider>,
@@ -172,6 +222,22 @@ describe("Frontend console pages", () => {
 
     expect(await screen.findByText(/must authorize or reject this request/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /approve & execute/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /cancel request/i }));
+    await waitFor(() => {
+      expect(cancelSpy).toHaveBeenCalledWith("apr-1", undefined);
+    });
+    unmountMember();
+
+    // Expired request disables Approve button even for an approver.
+    listSpy.mockResolvedValue([{ ...pendingItem, is_expired: true }]);
+    setMockSession("approver", "u-approver");
+    render(
+      <AuthProvider>
+        <ApprovalsPage />
+      </AuthProvider>,
+    );
+    const approveBtn = await screen.findByRole("button", { name: /approve & execute/i });
+    expect(approveBtn).toBeDisabled();
   });
 
   it("toggles LTR and RTL document direction from AuthPage", async () => {

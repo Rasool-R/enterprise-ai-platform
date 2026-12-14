@@ -1,14 +1,28 @@
-import { Eye, Play, RefreshCw, Trash2, Upload, X } from "lucide-react";
+import { Clock, Eye, Play, RefreshCw, Trash2, Upload, X } from "lucide-react";
 import { useCallback, useEffect, useState, type ChangeEvent } from "react";
 
 import { apiClient, ApiError } from "../api/client";
 import { useAuth } from "../context/AuthContext";
-import type { DocumentChunkResponse, DocumentResponse, DocumentStatus } from "../types/api";
+import type {
+  DocumentChunkResponse,
+  DocumentResponse,
+  DocumentStatus,
+  IngestionJobResponse,
+  IngestionJobStatus,
+} from "../types/api";
 
 const STATUS_BADGE: Record<DocumentStatus, string> = {
   uploaded: "bg-slate-100 text-slate-700",
   processing: "bg-amber-100 text-amber-800",
   ready: "bg-emerald-100 text-emerald-800",
+  failed: "bg-rose-100 text-rose-800",
+};
+
+const JOB_BADGE: Record<IngestionJobStatus, string> = {
+  queued: "bg-slate-100 text-slate-700",
+  running: "bg-sky-100 text-sky-800",
+  retrying: "bg-amber-100 text-amber-800",
+  succeeded: "bg-emerald-100 text-emerald-800",
   failed: "bg-rose-100 text-rose-800",
 };
 
@@ -19,31 +33,46 @@ export function DocumentsPage() {
   const canDelete = role === "owner" || role === "admin";
 
   const [documents, setDocuments] = useState<DocumentResponse[]>([]);
+  const [jobs, setJobs] = useState<IngestionJobResponse[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [busyDocId, setBusyDocId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const [inspectedDoc, setInspectedDoc] = useState<DocumentResponse | null>(null);
   const [chunks, setChunks] = useState<DocumentChunkResponse[]>([]);
   const [loadingChunks, setLoadingChunks] = useState(false);
 
-  const loadDocuments = useCallback(async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
-    try {
-      const list = await apiClient.listDocuments();
-      setDocuments(list);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to load documents.");
-    } finally {
-      setLoading(false);
+    const [docsRes, jobsRes] = await Promise.allSettled([
+      apiClient.listDocuments(),
+      apiClient.listJobs(),
+    ]);
+    if (docsRes.status === "fulfilled") {
+      setDocuments(docsRes.value);
+    } else {
+      const reason = docsRes.reason;
+      setError(reason instanceof ApiError ? reason.message : "Failed to load documents.");
     }
+    if (jobsRes.status === "fulfilled") {
+      setJobs(jobsRes.value);
+    }
+    setLoading(false);
   }, []);
 
   useEffect(() => {
-    void loadDocuments();
-  }, [loadDocuments]);
+    void loadData();
+  }, [loadData]);
+
+  const latestJobByDoc = new Map<string, IngestionJobResponse>();
+  for (const job of jobs) {
+    if (!latestJobByDoc.has(job.document_id)) {
+      latestJobByDoc.set(job.document_id, job);
+    }
+  }
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -52,6 +81,7 @@ export function DocumentsPage() {
 
     setUploading(true);
     setError(null);
+    setNotice(null);
     try {
       const created = await apiClient.uploadDocument(file);
       setDocuments((prev) => [created, ...prev]);
@@ -65,11 +95,28 @@ export function DocumentsPage() {
   const handleIngest = async (doc: DocumentResponse) => {
     setBusyDocId(doc.id);
     setError(null);
+    setNotice(null);
     try {
       const updated = await apiClient.ingestDocument(doc.id);
       setDocuments((prev) => prev.map((item) => (item.id === doc.id ? updated : item)));
+      setNotice(`Document '${doc.filename}' ingested synchronously.`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Document ingestion failed.");
+    } finally {
+      setBusyDocId(null);
+    }
+  };
+
+  const handleEnqueueAsync = async (doc: DocumentResponse) => {
+    setBusyDocId(doc.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const job = await apiClient.enqueueDocumentIngestion(doc.id);
+      setJobs((prev) => [job, ...prev.filter((item) => item.id !== job.id)]);
+      setNotice(`Queued background ingestion job (${job.status}) for '${doc.filename}'.`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to enqueue async ingestion.");
     } finally {
       setBusyDocId(null);
     }
@@ -96,6 +143,7 @@ export function DocumentsPage() {
     try {
       await apiClient.deleteDocument(doc.id);
       setDocuments((prev) => prev.filter((item) => item.id !== doc.id));
+      setJobs((prev) => prev.filter((item) => item.document_id !== doc.id));
       if (inspectedDoc?.id === doc.id) {
         setInspectedDoc(null);
         setChunks([]);
@@ -113,14 +161,15 @@ export function DocumentsPage() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Document Ingestion</h1>
           <p className="text-sm text-slate-500 mt-1">
-            Upload, index into pgvector, inspect citation chunks, and manage tenant documents.
+            Upload PDF, DOCX, XLSX, CSV, or TXT files, run synchronous or Celery background
+            ingestion, and inspect verifiable citation chunks.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => void loadDocuments()}
+            onClick={() => void loadData()}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-medium text-slate-700"
           >
             <RefreshCw className="h-4 w-4" />
@@ -143,6 +192,12 @@ export function DocumentsPage() {
         </div>
       </div>
 
+      {notice && (
+        <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm text-emerald-800">
+          {notice}
+        </div>
+      )}
+
       {error && (
         <div className="rounded-lg bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-700">
           {error}
@@ -164,66 +219,96 @@ export function DocumentsPage() {
                   <th className="px-4 py-3 text-start">Filename</th>
                   <th className="px-4 py-3 text-start">Type</th>
                   <th className="px-4 py-3 text-start">Status</th>
-                  <th className="px-4 py-3 text-start">Stage</th>
+                  <th className="px-4 py-3 text-start">Background Job</th>
                   <th className="px-4 py-3 text-end">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {documents.map((doc) => (
-                  <tr key={doc.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 font-medium text-slate-900">
-                      <span dir="auto">{doc.filename}</span>
-                      {doc.error_message && (
-                        <p className="text-xs text-rose-600 mt-0.5">{doc.error_message}</p>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 uppercase text-xs text-slate-600">
-                      {doc.document_type}
-                    </td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-medium ${STATUS_BADGE[doc.status]}`}
-                      >
-                        {doc.status}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-600">{doc.current_stage}</td>
-                    <td className="px-4 py-3">
-                      <div className="flex items-center justify-end gap-2">
-                        {canWrite && (
-                          <button
-                            type="button"
-                            disabled={busyDocId === doc.id}
-                            onClick={() => void handleIngest(doc)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-medium disabled:opacity-50"
-                          >
-                            <Play className="h-3.5 w-3.5" />
-                            <span>{busyDocId === doc.id ? "Working..." : "Ingest"}</span>
-                          </button>
+                {documents.map((doc) => {
+                  const latestJob = latestJobByDoc.get(doc.id);
+                  return (
+                    <tr key={doc.id} className="hover:bg-slate-50">
+                      <td className="px-4 py-3 font-medium text-slate-900">
+                        <span dir="auto">{doc.filename}</span>
+                        <p className="text-[11px] text-slate-400">stage: {doc.current_stage}</p>
+                        {doc.error_message && (
+                          <p className="text-xs text-rose-600 mt-0.5">{doc.error_message}</p>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => void handleInspectChunks(doc)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium"
+                      </td>
+                      <td className="px-4 py-3 uppercase text-xs text-slate-600">
+                        {doc.document_type}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-medium ${STATUS_BADGE[doc.status]}`}
                         >
-                          <Eye className="h-3.5 w-3.5" />
-                          <span>Chunks</span>
-                        </button>
-                        {canDelete && (
+                          {doc.status}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-xs">
+                        {latestJob ? (
+                          <div className="space-y-0.5">
+                            <span
+                              className={`inline-flex px-2 py-0.5 rounded-full font-medium ${JOB_BADGE[latestJob.status]}`}
+                            >
+                              {latestJob.status}
+                            </span>
+                            <p className="text-[11px] text-slate-400">
+                              attempts: {latestJob.attempt_count}/{latestJob.max_retries + 1}
+                            </p>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          {canWrite && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busyDocId === doc.id}
+                                onClick={() => void handleIngest(doc)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-medium disabled:opacity-50"
+                              >
+                                <Play className="h-3.5 w-3.5" />
+                                <span>Ingest</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyDocId === doc.id}
+                                onClick={() => void handleEnqueueAsync(doc)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-sky-50 hover:bg-sky-100 text-sky-700 text-xs font-medium disabled:opacity-50"
+                              >
+                                <Clock className="h-3.5 w-3.5" />
+                                <span>Queue Async</span>
+                              </button>
+                            </>
+                          )}
                           <button
                             type="button"
-                            disabled={busyDocId === doc.id}
-                            onClick={() => void handleDelete(doc)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-medium disabled:opacity-50"
+                            onClick={() => void handleInspectChunks(doc)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            <span>Delete</span>
+                            <Eye className="h-3.5 w-3.5" />
+                            <span>Chunks</span>
                           </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                          {canDelete && (
+                            <button
+                              type="button"
+                              disabled={busyDocId === doc.id}
+                              onClick={() => void handleDelete(doc)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-medium disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Delete</span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -257,7 +342,8 @@ export function DocumentsPage() {
             <p className="text-sm text-slate-500">Loading chunks...</p>
           ) : chunks.length === 0 ? (
             <p className="text-sm text-slate-500">
-              No chunks indexed yet. Click &ldquo;Ingest&rdquo; to extract and embed this document.
+              No chunks indexed yet. Click &ldquo;Ingest&rdquo; or &ldquo;Queue Async&rdquo; to
+              process this document.
             </p>
           ) : (
             <div className="space-y-3 max-h-96 overflow-y-auto">

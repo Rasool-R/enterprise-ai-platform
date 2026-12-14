@@ -4,6 +4,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import require_permission
@@ -26,8 +27,53 @@ from app.llm.embeddings import EmbeddingProvider
 from app.rag.reranker import ChunkReranker
 from app.rag.schemas import RagQueryRequest, RagQueryResponse
 from app.rag.service import RagService
+from app.rag.streaming import stream_verified_rag_response
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
+
+_SSE_HEADERS: dict[str, str] = {
+    "Cache-Control": "no-cache",
+    "X-Accel-Buffering": "no",
+}
+
+
+def _build_rag_service(
+    request: Request,
+    tenant: TenantContext,
+    session: AsyncSession,
+) -> RagService:
+    settings: Settings = request.app.state.settings
+    embedding_provider: EmbeddingProvider = request.app.state.embedding_provider
+    llm_provider: LLMProvider = request.app.state.llm_provider
+    reranker: ChunkReranker | None = request.app.state.reranker
+    metrics: MetricsCollector = request.app.state.metrics
+    tracer: LLMTracer | None = getattr(request.app.state, "tracer", None)
+    return RagService(
+        session=session,
+        tenant=tenant,
+        settings=settings,
+        embedding_provider=embedding_provider,
+        llm_provider=llm_provider,
+        reranker=reranker,
+        metrics=metrics,
+        tracer=tracer,
+    )
+
+
+def _to_rag_request(
+    conversation_id: uuid.UUID,
+    payload: ConversationMessageRequest,
+) -> RagQueryRequest:
+    return RagQueryRequest(
+        query=payload.query,
+        top_k=payload.top_k,
+        min_score=payload.min_score,
+        document_ids=payload.document_ids,
+        retrieval_mode=payload.retrieval_mode,
+        use_reranker=payload.use_reranker,
+        conversation_id=conversation_id,
+        rewrite_followup=payload.rewrite_followup,
+    )
 
 
 @router.post(
@@ -90,34 +136,28 @@ async def send_conversation_message(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> RagQueryResponse:
     """Run grounded RAG with conversation memory windowing and follow-up query rewriting."""
-    settings: Settings = request.app.state.settings
-    embedding_provider: EmbeddingProvider = request.app.state.embedding_provider
-    llm_provider: LLMProvider = request.app.state.llm_provider
-    reranker: ChunkReranker | None = request.app.state.reranker
-    metrics: MetricsCollector = request.app.state.metrics
-    tracer: LLMTracer | None = getattr(request.app.state, "tracer", None)
+    rag_service = _build_rag_service(request, tenant, session)
+    return await rag_service.query(_to_rag_request(conversation_id, payload))
 
-    rag_service = RagService(
-        session=session,
-        tenant=tenant,
-        settings=settings,
-        embedding_provider=embedding_provider,
-        llm_provider=llm_provider,
-        reranker=reranker,
-        metrics=metrics,
-        tracer=tracer,
-    )
-    return await rag_service.query(
-        RagQueryRequest(
-            query=payload.query,
-            top_k=payload.top_k,
-            min_score=payload.min_score,
-            document_ids=payload.document_ids,
-            retrieval_mode=payload.retrieval_mode,
-            use_reranker=payload.use_reranker,
-            conversation_id=conversation_id,
-            rewrite_followup=payload.rewrite_followup,
-        )
+
+@router.post(
+    "/{conversation_id}/messages/stream",
+    summary="Stream a grounded conversation reply via Server-Sent Events",
+)
+async def stream_conversation_message(
+    request: Request,
+    conversation_id: uuid.UUID,
+    payload: ConversationMessageRequest,
+    tenant: Annotated[TenantContext, Depends(require_permission(Permission.RAG_QUERY))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> StreamingResponse:
+    """Execute conversation-backed grounded RAG and stream verified SSE frames."""
+    rag_service = _build_rag_service(request, tenant, session)
+    response = await rag_service.query(_to_rag_request(conversation_id, payload))
+    return StreamingResponse(
+        stream_verified_rag_response(response),
+        media_type="text/event-stream",
+        headers=_SSE_HEADERS,
     )
 
 

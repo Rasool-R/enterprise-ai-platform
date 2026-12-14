@@ -6,17 +6,30 @@ import type {
   AuthOrganizationSummary,
   AuthResponse,
   AuthUserSummary,
+  ContractExpiryAnalysisRequest,
+  ContractExpiryAnalysisResponse,
+  ConversationDeletionResponse,
+  ConversationDetailResponse,
+  ConversationResponse,
   CurrentUserResponse,
   DocumentChunkResponse,
   DocumentDeletionResponse,
   DocumentResponse,
+  IngestionJobResponse,
+  IngestionJobStatus,
   LoginRequest,
   MemberResponse,
+  OrganizationDeletionResponse,
   OrganizationResponse,
   OrganizationRole,
+  ProposalComparisonRequest,
+  ProposalComparisonResponse,
   RagQueryRequest,
   RagQueryResponse,
   RegisterRequest,
+  RetentionPolicyResponse,
+  RetentionPurgeResponse,
+  UserDeletionResponse,
   WorkflowRunResponse,
 } from "../types/api";
 
@@ -27,6 +40,11 @@ export interface StoredSession {
   refreshToken: string;
   user: AuthUserSummary;
   organization: AuthOrganizationSummary;
+}
+
+export interface RagStreamCallbacks {
+  onStatus?: (stage: string) => void;
+  onDelta?: (text: string) => void;
 }
 
 export class ApiError extends Error {
@@ -135,22 +153,26 @@ async function attemptTokenRefresh(current: StoredSession): Promise<StoredSessio
   return refreshed;
 }
 
-async function request<T>(
+async function authorizedFetch(
   path: string,
   options: {
     method?: string;
     body?: unknown;
     formData?: FormData;
     auth?: boolean;
+    accept?: string;
   } = {},
-): Promise<T> {
-  const { method = "GET", body, formData, auth = true } = options;
+): Promise<Response> {
+  const { method = "GET", body, formData, auth = true, accept } = options;
   const url = `${getApiBaseUrl()}${path}`;
 
   const execute = async (token: string | null): Promise<Response> => {
     const headers = new Headers();
     if (token) {
       headers.set("Authorization", `Bearer ${token}`);
+    }
+    if (accept) {
+      headers.set("Accept", accept);
     }
     let requestBody: BodyInit | undefined;
     if (formData) {
@@ -175,11 +197,87 @@ async function request<T>(
   if (!response.ok) {
     throw await parseErrorResponse(response);
   }
+  return response;
+}
 
+async function request<T>(
+  path: string,
+  options: {
+    method?: string;
+    body?: unknown;
+    formData?: FormData;
+    auth?: boolean;
+  } = {},
+): Promise<T> {
+  const response = await authorizedFetch(path, options);
   if (response.status === 204) {
     return undefined as T;
   }
   return (await response.json()) as T;
+}
+
+async function streamRagEndpoint(
+  path: string,
+  body: unknown,
+  callbacks: RagStreamCallbacks = {},
+): Promise<RagQueryResponse> {
+  const response = await authorizedFetch(path, {
+    method: "POST",
+    body,
+    accept: "text/event-stream",
+  });
+
+  if (!response.body) {
+    throw new ApiError("Streaming response body is unavailable.", 500, "stream_unavailable");
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let finalPayload: RagQueryResponse | null = null;
+
+  const consumeBlock = (rawBlock: string) => {
+    const block = rawBlock.trim();
+    if (!block) return;
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of block.split("\n")) {
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (dataLines.length === 0) return;
+    const parsed = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
+    if (eventName === "status" && typeof parsed.stage === "string") {
+      callbacks.onStatus?.(parsed.stage);
+    } else if (eventName === "delta" && typeof parsed.text === "string") {
+      callbacks.onDelta?.(parsed.text);
+    } else if (eventName === "final") {
+      finalPayload = parsed as unknown as RagQueryResponse;
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+    const parts = buffer.split("\n\n");
+    buffer = parts.pop() ?? "";
+    for (const part of parts) {
+      consumeBlock(part);
+    }
+  }
+
+  if (buffer.trim()) {
+    consumeBlock(buffer);
+  }
+
+  if (!finalPayload) {
+    throw new ApiError("Stream completed without a verified final response.", 502, "stream_incomplete");
+  }
+  return finalPayload;
 }
 
 export const apiClient = {
@@ -203,6 +301,10 @@ export const apiClient = {
     return request<CurrentUserResponse>("/api/v1/users/me");
   },
 
+  deleteCurrentUser(): Promise<UserDeletionResponse> {
+    return request<UserDeletionResponse>("/api/v1/users/me", { method: "DELETE" });
+  },
+
   getCurrentOrganization(): Promise<OrganizationResponse> {
     return request<OrganizationResponse>("/api/v1/organizations/current");
   },
@@ -211,6 +313,24 @@ export const apiClient = {
     return request<OrganizationResponse>("/api/v1/organizations/current", {
       method: "PATCH",
       body: { name },
+    });
+  },
+
+  deleteCurrentOrganization(confirmSlug: string): Promise<OrganizationDeletionResponse> {
+    return request<OrganizationDeletionResponse>("/api/v1/organizations/current", {
+      method: "DELETE",
+      body: { confirm_slug: confirmSlug },
+    });
+  },
+
+  getRetentionPolicy(): Promise<RetentionPolicyResponse> {
+    return request<RetentionPolicyResponse>("/api/v1/organizations/current/retention");
+  },
+
+  purgeRetentionData(dryRun: boolean): Promise<RetentionPurgeResponse> {
+    return request<RetentionPurgeResponse>("/api/v1/organizations/current/retention/purge", {
+      method: "POST",
+      body: { dry_run: dryRun },
     });
   },
 
@@ -253,6 +373,21 @@ export const apiClient = {
     });
   },
 
+  enqueueDocumentIngestion(documentId: string): Promise<IngestionJobResponse> {
+    return request<IngestionJobResponse>(`/api/v1/documents/${documentId}/ingest/async`, {
+      method: "POST",
+    });
+  },
+
+  listDocumentJobs(documentId: string): Promise<IngestionJobResponse[]> {
+    return request<IngestionJobResponse[]>(`/api/v1/documents/${documentId}/jobs`);
+  },
+
+  listJobs(status?: IngestionJobStatus): Promise<IngestionJobResponse[]> {
+    const query = status ? `?status=${status}` : "";
+    return request<IngestionJobResponse[]>(`/api/v1/jobs${query}`);
+  },
+
   listDocumentChunks(documentId: string): Promise<DocumentChunkResponse[]> {
     return request<DocumentChunkResponse[]>(`/api/v1/documents/${documentId}/chunks`);
   },
@@ -270,10 +405,84 @@ export const apiClient = {
     });
   },
 
-  startWorkflowRun(goal: string, maxSteps = 5): Promise<WorkflowRunResponse> {
+  streamRagQuery(
+    payload: RagQueryRequest,
+    callbacks?: RagStreamCallbacks,
+  ): Promise<RagQueryResponse> {
+    return streamRagEndpoint("/api/v1/rag/query/stream", payload, callbacks);
+  },
+
+  createConversation(title?: string): Promise<ConversationResponse> {
+    return request<ConversationResponse>("/api/v1/conversations", {
+      method: "POST",
+      body: title ? { title } : {},
+    });
+  },
+
+  listConversations(): Promise<ConversationResponse[]> {
+    return request<ConversationResponse[]>("/api/v1/conversations");
+  },
+
+  getConversation(conversationId: string): Promise<ConversationDetailResponse> {
+    return request<ConversationDetailResponse>(`/api/v1/conversations/${conversationId}`);
+  },
+
+  deleteConversation(conversationId: string): Promise<ConversationDeletionResponse> {
+    return request<ConversationDeletionResponse>(`/api/v1/conversations/${conversationId}`, {
+      method: "DELETE",
+    });
+  },
+
+  sendConversationMessage(
+    conversationId: string,
+    payload: Omit<RagQueryRequest, "conversation_id">,
+  ): Promise<RagQueryResponse> {
+    return request<RagQueryResponse>(`/api/v1/conversations/${conversationId}/messages`, {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  streamConversationMessage(
+    conversationId: string,
+    payload: Omit<RagQueryRequest, "conversation_id">,
+    callbacks?: RagStreamCallbacks,
+  ): Promise<RagQueryResponse> {
+    return streamRagEndpoint(
+      `/api/v1/conversations/${conversationId}/messages/stream`,
+      payload,
+      callbacks,
+    );
+  },
+
+  analyzeExpiringContracts(
+    payload: ContractExpiryAnalysisRequest,
+  ): Promise<ContractExpiryAnalysisResponse> {
+    return request<ContractExpiryAnalysisResponse>("/api/v1/analysis/contracts/expiring", {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  compareProposals(payload: ProposalComparisonRequest): Promise<ProposalComparisonResponse> {
+    return request<ProposalComparisonResponse>("/api/v1/analysis/proposals/compare", {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  startWorkflowRun(
+    goal: string,
+    maxSteps = 5,
+    idempotencyKey?: string,
+  ): Promise<WorkflowRunResponse> {
     return request<WorkflowRunResponse>("/api/v1/workflows/runs", {
       method: "POST",
-      body: { goal, max_steps: maxSteps },
+      body: {
+        goal,
+        max_steps: maxSteps,
+        idempotency_key: idempotencyKey || undefined,
+      },
     });
   },
 
@@ -281,20 +490,41 @@ export const apiClient = {
     return request<WorkflowRunResponse[]>("/api/v1/workflows/runs");
   },
 
-  listApprovals(status?: ApprovalStatus): Promise<ApprovalRequestResponse[]> {
-    const query = status ? `?status=${status}` : "";
-    return request<ApprovalRequestResponse[]>(`/api/v1/approvals${query}`);
-  },
-
-  approveRequest(approvalId: string, comment?: string): Promise<ApprovalDecisionResponse> {
-    return request<ApprovalDecisionResponse>(`/api/v1/approvals/${approvalId}/approve`, {
+  cancelWorkflowRun(runId: string, comment?: string): Promise<WorkflowRunResponse> {
+    return request<WorkflowRunResponse>(`/api/v1/workflows/runs/${runId}/cancel`, {
       method: "POST",
       body: comment ? { comment } : {},
     });
   },
 
+  listApprovals(status?: ApprovalStatus): Promise<ApprovalRequestResponse[]> {
+    const query = status ? `?status=${status}` : "";
+    return request<ApprovalRequestResponse[]>(`/api/v1/approvals${query}`);
+  },
+
+  approveRequest(
+    approvalId: string,
+    comment?: string,
+    expectedPayloadHash?: string,
+  ): Promise<ApprovalDecisionResponse> {
+    return request<ApprovalDecisionResponse>(`/api/v1/approvals/${approvalId}/approve`, {
+      method: "POST",
+      body: {
+        comment: comment || undefined,
+        expected_payload_hash: expectedPayloadHash || undefined,
+      },
+    });
+  },
+
   rejectRequest(approvalId: string, comment?: string): Promise<ApprovalDecisionResponse> {
     return request<ApprovalDecisionResponse>(`/api/v1/approvals/${approvalId}/reject`, {
+      method: "POST",
+      body: comment ? { comment } : {},
+    });
+  },
+
+  cancelApprovalRequest(approvalId: string, comment?: string): Promise<ApprovalDecisionResponse> {
+    return request<ApprovalDecisionResponse>(`/api/v1/approvals/${approvalId}/cancel`, {
       method: "POST",
       body: comment ? { comment } : {},
     });

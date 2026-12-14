@@ -1,5 +1,6 @@
 import {
   CheckSquare,
+  FileSearch2,
   FileText,
   GitBranch,
   Languages,
@@ -24,6 +25,7 @@ export function Layout() {
     { to: "/", label: "Dashboard", icon: LayoutDashboard },
     { to: "/documents", label: "Documents", icon: FileText },
     { to: "/chat", label: "Knowledge Chat", icon: MessageSquareText },
+    { to: "/analysis", label: "Analysis", icon: FileSearch2 },
     { to: "/workflows", label: "Workflows", icon: GitBranch },
     ...(role !== "viewer" ? [{ to: "/approvals", label: "Approvals", icon: CheckSquare }] : []),
     { to: "/settings", label: "Settings", icon: Settings },

@@ -1,4 +1,4 @@
-import { Save, Shield, UserPlus } from "lucide-react";
+import { AlertTriangle, DatabaseZap, Save, Shield, Trash2, UserPlus } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 
 import { apiClient, ApiError } from "../api/client";
@@ -8,11 +8,14 @@ import type {
   MemberResponse,
   OrganizationResponse,
   OrganizationRole,
+  RetentionPolicyResponse,
+  RetentionPurgeResponse,
 } from "../types/api";
 
 export function SettingsPage() {
-  const { session } = useAuth();
+  const { session, logout } = useAuth();
   const role = session?.organization.role;
+  const isOwner = role === "owner";
   const isAdminOrOwner = role === "owner" || role === "admin";
   const canReadMembers = role !== "viewer";
 
@@ -20,23 +23,32 @@ export function SettingsPage() {
   const [orgNameInput, setOrgNameInput] = useState("");
   const [members, setMembers] = useState<MemberResponse[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogResponse[]>([]);
+  const [retention, setRetention] = useState<RetentionPolicyResponse | null>(null);
+  const [lastPurge, setLastPurge] = useState<RetentionPurgeResponse | null>(null);
 
   const [memberEmail, setMemberEmail] = useState("");
   const [memberName, setMemberName] = useState("");
   const [memberPassword, setMemberPassword] = useState("");
   const [memberRole, setMemberRole] = useState<OrganizationRole>("member");
+  const [confirmSlug, setConfirmSlug] = useState("");
 
   const [savingOrg, setSavingOrg] = useState(false);
   const [addingMember, setAddingMember] = useState(false);
+  const [purging, setPurging] = useState(false);
+  const [erasing, setErasing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setError(null);
     try {
-      const orgData = await apiClient.getCurrentOrganization();
+      const [orgData, retentionData] = await Promise.all([
+        apiClient.getCurrentOrganization(),
+        apiClient.getRetentionPolicy().catch(() => null),
+      ]);
       setOrg(orgData);
       setOrgNameInput(orgData.name);
+      setRetention(retentionData);
 
       if (canReadMembers) {
         const memberList = await apiClient.listMembers();
@@ -96,6 +108,51 @@ export function SettingsPage() {
     }
   };
 
+  const handleRetentionPurge = async (dryRun: boolean) => {
+    setPurging(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await apiClient.purgeRetentionData(dryRun);
+      setLastPurge(result);
+      setNotice(
+        dryRun
+          ? "Retention dry-run completed (no records deleted)."
+          : "Expired tenant records purged according to retention windows.",
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Retention purge failed.");
+    } finally {
+      setPurging(false);
+    }
+  };
+
+  const handleDeleteUser = async () => {
+    setErasing(true);
+    setError(null);
+    try {
+      await apiClient.deleteCurrentUser();
+      logout();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Account deletion failed.");
+      setErasing(false);
+    }
+  };
+
+  const handleDeleteOrg = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!confirmSlug.trim()) return;
+    setErasing(true);
+    setError(null);
+    try {
+      await apiClient.deleteCurrentOrganization(confirmSlug.trim().toLowerCase());
+      logout();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Organization deletion failed.");
+      setErasing(false);
+    }
+  };
+
   const assignableRoles: OrganizationRole[] =
     role === "owner"
       ? ["viewer", "member", "approver", "admin", "owner"]
@@ -104,9 +161,10 @@ export function SettingsPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">Organization Settings &amp; Access</h1>
+        <h1 className="text-2xl font-bold text-slate-900">Organization Settings &amp; Privacy</h1>
         <p className="text-sm text-slate-500 mt-1">
-          Manage organization identity, RBAC memberships, and content-free security audit logs.
+          Manage organization identity, RBAC memberships, data retention controls, and content-free
+          audit logs.
         </p>
       </div>
 
@@ -237,6 +295,64 @@ export function SettingsPage() {
         </section>
       )}
 
+      {retention && (
+        <section className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <DatabaseZap className="h-4 w-4 text-indigo-600" />
+              <h2 className="text-base font-semibold text-slate-900">Data Retention &amp; Privacy</h2>
+            </div>
+            {isAdminOrOwner && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={purging}
+                  onClick={() => void handleRetentionPurge(true)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 disabled:opacity-50"
+                >
+                  Dry-Run Purge
+                </button>
+                <button
+                  type="button"
+                  disabled={purging}
+                  onClick={() => void handleRetentionPurge(false)}
+                  className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium disabled:opacity-50"
+                >
+                  Purge Expired Data
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="rounded-lg bg-slate-50 p-3">
+              <p className="text-slate-500">Conversations</p>
+              <p className="font-bold text-slate-900 mt-1">{retention.conversations_days} days</p>
+            </div>
+            <div className="rounded-lg bg-slate-50 p-3">
+              <p className="text-slate-500">Workflow Runs</p>
+              <p className="font-bold text-slate-900 mt-1">{retention.workflow_runs_days} days</p>
+            </div>
+            <div className="rounded-lg bg-slate-50 p-3">
+              <p className="text-slate-500">Ingestion Jobs</p>
+              <p className="font-bold text-slate-900 mt-1">{retention.ingestion_jobs_days} days</p>
+            </div>
+            <div className="rounded-lg bg-slate-50 p-3">
+              <p className="text-slate-500">Audit Logs</p>
+              <p className="font-bold text-slate-900 mt-1">{retention.audit_logs_days} days</p>
+            </div>
+          </div>
+
+          {lastPurge && (
+            <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs text-slate-700">
+              {lastPurge.dry_run ? "Dry-run counts" : "Purged counts"}: {lastPurge.conversations_purged}{" "}
+              conversations, {lastPurge.workflow_runs_purged} workflows, {lastPurge.ingestion_jobs_purged}{" "}
+              jobs, {lastPurge.audit_logs_purged} audit logs.
+            </div>
+          )}
+        </section>
+      )}
+
       {isAdminOrOwner && (
         <section className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
           <div className="flex items-center gap-2">
@@ -276,6 +392,65 @@ export function SettingsPage() {
           )}
         </section>
       )}
+
+      <section className="bg-white rounded-xl border border-rose-200 p-6 space-y-4">
+        <div className="flex items-center gap-2 text-rose-700">
+          <AlertTriangle className="h-4 w-4" />
+          <h2 className="text-base font-semibold">Privacy Erasure (Irreversible)</h2>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rose-100 pb-4">
+          <div className="text-xs text-slate-600">
+            <p className="font-semibold text-slate-800">Delete My Account</p>
+            <p>
+              Permanently erases your user account, memberships, and private conversations (blocked
+              if you are the sole active owner of an organization).
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={erasing}
+            onClick={() => void handleDeleteUser()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-medium"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>Delete Account</span>
+          </button>
+        </div>
+
+        {isOwner && (
+          <form
+            onSubmit={(e) => void handleDeleteOrg(e)}
+            className="flex flex-wrap items-end justify-between gap-3"
+          >
+            <div className="flex-1 min-w-[220px] space-y-1">
+              <p className="text-xs font-semibold text-slate-800">
+                Delete Organization &amp; All Derived Data
+              </p>
+              <p className="text-xs text-slate-500">
+                Type <code className="font-mono text-rose-700">{org?.slug ?? session?.organization.slug}</code>{" "}
+                to confirm permanent erasure of all documents, binaries, vectors, and workflows.
+              </p>
+              <input
+                type="text"
+                dir="ltr"
+                value={confirmSlug}
+                onChange={(e) => setConfirmSlug(e.target.value)}
+                placeholder="Confirm organization slug"
+                className="w-full max-w-xs rounded-lg border border-rose-300 px-3 py-1.5 text-xs"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={erasing || !confirmSlug.trim()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-700 hover:bg-rose-800 disabled:opacity-50 text-white text-xs font-medium"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Erase Organization</span>
+            </button>
+          </form>
+        )}
+      </section>
     </div>
   );
 }
