@@ -11,6 +11,7 @@ LogFormat = Literal["json", "console"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 RetrievalModeSetting = Literal["dense", "keyword", "hybrid"]
 RerankerProviderSetting = Literal["none", "lexical", "http"]
+RateLimitBackendSetting = Literal["redis", "memory"]
 
 _DEFAULT_DEV_JWT_SECRET = "dev-only-insecure-jwt-secret-change-me-32b"  # noqa: S105
 
@@ -90,6 +91,19 @@ class Settings(BaseSettings):
     approval_default_ttl_minutes: int = Field(default=60, ge=1, le=10080)
     tool_default_timeout_seconds: float = Field(default=30.0, ge=0.1, le=300.0)
     tool_allowed_names: str = ""
+
+    rate_limit_enabled: bool = True
+    rate_limit_backend: RateLimitBackendSetting = "redis"
+    rate_limit_fail_open: bool = True
+    rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
+    rate_limit_auth_per_window: int = Field(default=20, ge=1, le=10000)
+    rate_limit_ai_per_window: int = Field(default=30, ge=1, le=10000)
+    rate_limit_default_per_window: int = Field(default=120, ge=1, le=50000)
+
+    retention_audit_logs_days: int = Field(default=365, ge=7, le=3650)
+    retention_conversations_days: int = Field(default=90, ge=1, le=3650)
+    retention_workflow_runs_days: int = Field(default=180, ge=1, le=3650)
+    retention_ingestion_jobs_days: int = Field(default=30, ge=1, le=3650)
 
     log_level: LogLevel = "INFO"
     log_format: LogFormat = "json"

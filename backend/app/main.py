@@ -18,6 +18,7 @@ from app.api.routes.health import router as health_router
 from app.api.routes.jobs import router as jobs_router
 from app.api.routes.metrics import router as metrics_router
 from app.api.routes.organizations import router as organizations_router
+from app.api.routes.privacy import router as privacy_router
 from app.api.routes.rag import router as rag_router
 from app.api.routes.tools import router as tools_router
 from app.api.routes.users import router as users_router
@@ -26,6 +27,7 @@ from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.metrics import MetricsCollector
+from app.core.rate_limit import RateLimiter, RateLimitMiddleware, build_rate_limiter
 from app.core.readiness import DefaultReadinessChecker, ReadinessChecker
 from app.db.session import create_db_engine, create_session_factory
 from app.llm.chat import LLMProvider, build_llm_provider
@@ -50,6 +52,7 @@ def create_app(
     metrics: MetricsCollector | None = None,
     ingestion_dispatcher: IngestionJobDispatcher | None = None,
     reranker: ChunkReranker | None = None,
+    rate_limiter: RateLimiter | None = None,
 ) -> FastAPI:
     """Build and configure the FastAPI application instance."""
     resolved_settings = settings or get_settings()
@@ -70,6 +73,7 @@ def create_app(
     )
     resolved_dispatcher = ingestion_dispatcher or CeleryIngestionDispatcher()
     resolved_reranker = reranker if reranker is not None else build_reranker(resolved_settings)
+    resolved_rate_limiter = rate_limiter or build_rate_limiter(resolved_settings)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -82,6 +86,7 @@ def create_app(
         try:
             yield
         finally:
+            await resolved_rate_limiter.close()
             await db_engine.dispose()
             logger.info("service_stopping", service=resolved_settings.app_name)
 
@@ -101,12 +106,15 @@ def create_app(
     application.state.tool_registry = resolved_tools
     application.state.ingestion_dispatcher = resolved_dispatcher
     application.state.reranker = resolved_reranker
+    application.state.rate_limiter = resolved_rate_limiter
     application.state.readiness_checker = readiness_checker or DefaultReadinessChecker(
         database_url=resolved_settings.database_url,
         redis_url=resolved_settings.redis_url,
         timeout_seconds=resolved_settings.readiness_check_timeout_seconds,
     )
 
+    # Registration order is innermost-first: RequestContext -> CORS -> RateLimit -> Router.
+    application.add_middleware(RateLimitMiddleware)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=resolved_settings.cors_origin_list,
@@ -122,6 +130,7 @@ def create_app(
     application.include_router(auth_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(users_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(organizations_router, prefix=resolved_settings.api_v1_prefix)
+    application.include_router(privacy_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(documents_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(jobs_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(rag_router, prefix=resolved_settings.api_v1_prefix)

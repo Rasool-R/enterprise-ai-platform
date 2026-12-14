@@ -201,6 +201,10 @@ def test_settings(tmp_path: Path) -> Settings:
         embedding_dimension=8,
         celery_max_retries=2,
         celery_retry_backoff_seconds=5,
+        rate_limit_backend="memory",
+        rate_limit_auth_per_window=200,
+        rate_limit_ai_per_window=200,
+        rate_limit_default_per_window=500,
         database_url="postgresql+psycopg://test_user:test_pass@localhost:5432/test_db",
         redis_url="redis://localhost:6379/0",
     )
@@ -308,6 +312,10 @@ async def db_app(
         embedding_dimension=8,
         celery_max_retries=2,
         celery_retry_backoff_seconds=5,
+        rate_limit_backend="memory",
+        rate_limit_auth_per_window=200,
+        rate_limit_ai_per_window=200,
+        rate_limit_default_per_window=500,
     )
     application = create_app(
         settings=live_settings,

@@ -116,3 +116,37 @@ jobs:
       - name: Build production bundle
         working-directory: frontend
         run: npm run build
+
+  security-scan:
+    name: Dependency Vulnerability Audit (Python & Node)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Audit Python dependencies with pip-audit
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e "./backend" pip-audit==2.7.3
+          pip-audit --desc on
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Audit Frontend production dependencies with npm audit
+        working-directory: frontend
+        run: |
+          npm ci --omit=dev
+          npm audit --omit=dev --audit-level=high
