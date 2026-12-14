@@ -3,6 +3,7 @@
 import time
 import uuid
 
+import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.conversations.models import Conversation, ConversationMessage
@@ -10,6 +11,7 @@ from app.conversations.repository import ConversationMessageRepository, Conversa
 from app.core.config import Settings
 from app.core.exceptions import NotFoundError
 from app.core.metrics import MetricsCollector
+from app.core.tracing import LLMTracer, TraceEvent
 from app.db.tenant import TenantContext
 from app.ingestion.normalizer import detect_language, normalize_text
 from app.llm.chat import LLMProvider
@@ -95,6 +97,7 @@ class RagService:
         keyword_retriever: KeywordRetriever | None = None,
         reranker: ChunkReranker | None = None,
         metrics: MetricsCollector | None = None,
+        tracer: LLMTracer | None = None,
     ) -> None:
         self._session = session
         self._tenant = tenant
@@ -115,6 +118,7 @@ class RagService:
             self._keyword_retriever = keyword_retriever
         self._reranker = reranker
         self._metrics = metrics
+        self._tracer = tracer
         self._audit = AuditService(session=session, tenant=tenant)
 
     def _resolve_retrieval_mode(self, requested: RetrievalMode | None) -> RetrievalMode:
@@ -187,9 +191,7 @@ class RagService:
             self._settings.rag_max_top_k,
         )
         effective_min_score = (
-            request.min_score
-            if request.min_score is not None
-            else self._settings.rag_min_similarity_score
+            request.min_score if request.min_score is not None else self._settings.rag_min_similarity_score
         )
         effective_mode = self._resolve_retrieval_mode(request.retrieval_mode)
         should_rerank = self._reranker is not None and (
@@ -198,9 +200,7 @@ class RagService:
 
         needs_pool = effective_mode == "hybrid" or should_rerank
         candidate_k = (
-            min(effective_top_k * 2, self._settings.rag_max_top_k)
-            if needs_pool
-            else effective_top_k
+            min(effective_top_k * 2, self._settings.rag_max_top_k) if needs_pool else effective_top_k
         )
 
         embedding_tokens = 0
@@ -253,9 +253,7 @@ class RagService:
         else:
             ranked_chunks = candidates[:effective_top_k]
 
-        reserved_tokens = (
-            _SYSTEM_PROMPT_OVERHEAD_TOKENS + memory_tokens + estimate_tokens(normalized_query)
-        )
+        reserved_tokens = _SYSTEM_PROMPT_OVERHEAD_TOKENS + memory_tokens + estimate_tokens(normalized_query)
         retrieved, evidence_tokens = select_chunks_within_budget(
             ranked_chunks,
             max_context_tokens=self._settings.rag_max_context_tokens,
@@ -291,9 +289,7 @@ class RagService:
             raw_answer = completion.content.strip()
             flagged_insufficient = raw_answer.upper().startswith(INSUFFICIENT_EVIDENCE_TOKEN)
             cited_indices = (
-                []
-                if flagged_insufficient
-                else extract_cited_indices(raw_answer, max_index=len(retrieved))
+                [] if flagged_insufficient else extract_cited_indices(raw_answer, max_index=len(retrieved))
             )
 
             if flagged_insufficient:
@@ -367,6 +363,44 @@ class RagService:
             usage=usage,
             latency_ms=latency_ms,
         )
+
+        if self._tracer is not None:
+            req_id = structlog.contextvars.get_contextvars().get("request_id")
+            await self._tracer.emit(
+                TraceEvent.from_duration(
+                    name="rag.query",
+                    latency_ms=latency_ms,
+                    trace_id=str(req_id) if req_id else None,
+                    organization_id=str(self._tenant.organization_id),
+                    user_id=str(self._tenant.user_id),
+                    input_data={
+                        "query_chars": len(request.query),
+                        "language": query_lang,
+                        "retrieval_mode": effective_mode,
+                        "reranked": reranked,
+                        "has_conversation": conversation is not None,
+                        "was_rewritten": rewritten_query is not None,
+                    },
+                    output_data={
+                        "grounded": grounded,
+                        "insufficient_evidence": insufficient_evidence,
+                        "retrieved_chunks_count": len(retrieved),
+                        "cited_chunks_count": len(citations),
+                    },
+                    metadata={
+                        "prompt_id": qa_prompt.prompt_id,
+                        "prompt_version": qa_prompt.version,
+                        "embedding_model": embedding_model,
+                        "context_tokens_used": context_tokens_used,
+                    },
+                    model=llm_model,
+                    prompt_tokens=usage.prompt_tokens,
+                    completion_tokens=usage.completion_tokens,
+                    total_tokens=usage.total_tokens,
+                    estimated_cost_usd=usage.estimated_cost_usd,
+                    status="ok" if grounded else "insufficient_evidence",
+                )
+            )
 
         return RagQueryResponse(
             answer=answer,

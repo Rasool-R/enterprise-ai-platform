@@ -12,6 +12,7 @@ LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 RetrievalModeSetting = Literal["dense", "keyword", "hybrid"]
 RerankerProviderSetting = Literal["none", "lexical", "http"]
 RateLimitBackendSetting = Literal["redis", "memory"]
+TracingProviderSetting = Literal["none", "langfuse"]
 
 _DEFAULT_DEV_JWT_SECRET = "dev-only-insecure-jwt-secret-change-me-32b"  # noqa: S105
 
@@ -104,6 +105,17 @@ class Settings(BaseSettings):
     retention_conversations_days: int = Field(default=90, ge=1, le=3650)
     retention_workflow_runs_days: int = Field(default=180, ge=1, le=3650)
     retention_ingestion_jobs_days: int = Field(default=30, ge=1, le=3650)
+    tracing_enabled: bool = False
+    tracing_provider: TracingProviderSetting = "langfuse"
+    tracing_redact_content: bool = True
+    tracing_timeout_seconds: float = Field(default=5.0, ge=0.5, le=30.0)
+    langfuse_base_url: str = Field(default="http://localhost:3002", min_length=1)
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    tracing_langsmith_enabled: bool = False
+    langsmith_api_url: str = Field(default="https://api.smith.langchain.com", min_length=1)
+    langsmith_api_key: str = ""
+    langsmith_project: str = Field(default="enterprise-ai-platform", min_length=1)
 
     log_level: LogLevel = "INFO"
     log_format: LogFormat = "json"

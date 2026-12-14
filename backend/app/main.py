@@ -29,6 +29,7 @@ from app.core.logging import configure_logging
 from app.core.metrics import MetricsCollector
 from app.core.rate_limit import RateLimiter, RateLimitMiddleware, build_rate_limiter
 from app.core.readiness import DefaultReadinessChecker, ReadinessChecker
+from app.core.tracing import LLMTracer, build_tracer
 from app.db.session import create_db_engine, create_session_factory
 from app.llm.chat import LLMProvider, build_llm_provider
 from app.llm.embeddings import EmbeddingProvider, build_embedding_provider
@@ -53,6 +54,7 @@ def create_app(
     ingestion_dispatcher: IngestionJobDispatcher | None = None,
     reranker: ChunkReranker | None = None,
     rate_limiter: RateLimiter | None = None,
+    tracer: LLMTracer | None = None,
 ) -> FastAPI:
     """Build and configure the FastAPI application instance."""
     resolved_settings = settings or get_settings()
@@ -74,6 +76,7 @@ def create_app(
     resolved_dispatcher = ingestion_dispatcher or CeleryIngestionDispatcher()
     resolved_reranker = reranker if reranker is not None else build_reranker(resolved_settings)
     resolved_rate_limiter = rate_limiter or build_rate_limiter(resolved_settings)
+    resolved_tracer = tracer or build_tracer(resolved_settings)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -82,10 +85,12 @@ def create_app(
             service=resolved_settings.app_name,
             version=__version__,
             environment=resolved_settings.environment,
+            tracer=resolved_tracer.provider_name,
         )
         try:
             yield
         finally:
+            await resolved_tracer.close()
             await resolved_rate_limiter.close()
             await db_engine.dispose()
             logger.info("service_stopping", service=resolved_settings.app_name)
@@ -107,6 +112,7 @@ def create_app(
     application.state.ingestion_dispatcher = resolved_dispatcher
     application.state.reranker = resolved_reranker
     application.state.rate_limiter = resolved_rate_limiter
+    application.state.tracer = resolved_tracer
     application.state.readiness_checker = readiness_checker or DefaultReadinessChecker(
         database_url=resolved_settings.database_url,
         redis_url=resolved_settings.redis_url,

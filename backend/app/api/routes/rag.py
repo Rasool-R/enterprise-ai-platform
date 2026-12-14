@@ -9,6 +9,7 @@ from app.api.dependencies import require_permission
 from app.auth.roles import Permission
 from app.core.config import Settings
 from app.core.metrics import MetricsCollector
+from app.core.tracing import LLMTracer
 from app.db.session import get_db_session
 from app.db.tenant import TenantContext
 from app.llm.chat import LLMProvider
@@ -37,6 +38,7 @@ async def query_knowledge_base(
     llm_provider: LLMProvider = request.app.state.llm_provider
     reranker: ChunkReranker | None = request.app.state.reranker
     metrics: MetricsCollector = request.app.state.metrics
+    tracer: LLMTracer | None = getattr(request.app.state, "tracer", None)
 
     service = RagService(
         session=session,
@@ -46,5 +48,6 @@ async def query_knowledge_base(
         llm_provider=llm_provider,
         reranker=reranker,
         metrics=metrics,
+        tracer=tracer,
     )
     return await service.query(payload)

@@ -1,16 +1,19 @@
 """Workflow persistence, hardened HITL approval verification, cancellation, and resume service."""
 
 import hmac
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.roles import Permission
 from app.core.config import Settings
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.core.metrics import MetricsCollector
+from app.core.tracing import LLMTracer, TraceEvent
 from app.db.tenant import TenantContext
 from app.llm.chat import LLMProvider
 from app.llm.embeddings import EmbeddingProvider
@@ -126,6 +129,7 @@ class WorkflowService:
         storage: StorageBackend,
         tool_registry: ToolRegistry,
         metrics: MetricsCollector | None = None,
+        tracer: LLMTracer | None = None,
     ) -> None:
         self._session = session
         self._tenant = tenant
@@ -135,9 +139,50 @@ class WorkflowService:
         self._storage = storage
         self._tools = tool_registry
         self._metrics = metrics
+        self._tracer = tracer
         self._run_repo = WorkflowRunRepository(session=session, tenant=tenant)
         self._approval_repo = ApprovalRequestRepository(session=session, tenant=tenant)
         self._audit = AuditService(session=session, tenant=tenant)
+
+    async def _emit_trace(
+        self,
+        *,
+        name: str,
+        run: WorkflowRun,
+        latency_ms: float,
+        extra_output: dict[str, Any] | None = None,
+    ) -> None:
+        if self._tracer is None:
+            return
+        req_id = structlog.contextvars.get_contextvars().get("request_id")
+        usage = run.usage_summary
+        await self._tracer.emit(
+            TraceEvent.from_duration(
+                name=name,
+                latency_ms=latency_ms,
+                trace_id=str(req_id) if req_id else str(run.id),
+                organization_id=str(self._tenant.organization_id),
+                user_id=str(self._tenant.user_id),
+                input_data={
+                    "workflow_run_id": str(run.id),
+                    "max_steps": run.max_steps,
+                    "goal_chars": len(run.goal),
+                },
+                output_data={
+                    "status": run.status,
+                    "current_step": run.current_step,
+                    **(extra_output or {}),
+                },
+                metadata={"workflow_run_id": str(run.id)},
+                model=self._llm.model_name,
+                prompt_tokens=int(usage.get("prompt_tokens", 0)),
+                completion_tokens=int(usage.get("completion_tokens", 0)),
+                total_tokens=int(usage.get("total_tokens", 0)),
+                estimated_cost_usd=float(usage.get("estimated_cost_usd", 0.0)),
+                status=run.status,
+                error=run.error_message,
+            )
+        )
 
     def _build_tool_context(
         self,
@@ -287,6 +332,7 @@ class WorkflowService:
 
     async def start_run(self, data: WorkflowRunCreateRequest) -> WorkflowRunResponse:
         """Create and execute a tenant-scoped workflow run with optional idempotency."""
+        started = time.perf_counter()
         if data.idempotency_key is not None:
             existing = await self._run_repo.get_by_idempotency_key(data.idempotency_key)
             if existing is not None:
@@ -331,6 +377,15 @@ class WorkflowService:
         await self._session.refresh(run)
         if pending_approval is not None:
             await self._session.refresh(pending_approval)
+
+        await self._emit_trace(
+            name="workflow.run",
+            run=run,
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            extra_output={
+                "pending_approval_id": str(pending_approval.id) if pending_approval else None,
+            },
+        )
 
         return _to_workflow_response(run, pending_approval=pending_approval)
 
@@ -472,6 +527,7 @@ class WorkflowService:
         data: ApprovalDecisionRequest,
     ) -> ApprovalDecisionResponse:
         """Re-verify state, expiry, and payload hash, then execute tool and resume LangGraph."""
+        started = time.perf_counter()
         approval = await self._approval_repo.get_by_id(approval_id)
         if approval is None:
             raise NotFoundError("Approval request not found.")
@@ -631,6 +687,16 @@ class WorkflowService:
         await self._session.refresh(run)
         if next_pending is not None:
             await self._session.refresh(next_pending)
+
+        await self._emit_trace(
+            name="approval.approved_resume",
+            run=run,
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            extra_output={
+                "approval_id": str(approval.id),
+                "tool_name": approval.tool_name,
+            },
+        )
 
         return ApprovalDecisionResponse(
             approval=_to_approval_response(approval),

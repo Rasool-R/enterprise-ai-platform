@@ -18,6 +18,7 @@ from app.conversations.schemas import (
 from app.conversations.service import ConversationService
 from app.core.config import Settings
 from app.core.metrics import MetricsCollector
+from app.core.tracing import LLMTracer
 from app.db.session import get_db_session
 from app.db.tenant import TenantContext
 from app.llm.chat import LLMProvider
@@ -94,6 +95,7 @@ async def send_conversation_message(
     llm_provider: LLMProvider = request.app.state.llm_provider
     reranker: ChunkReranker | None = request.app.state.reranker
     metrics: MetricsCollector = request.app.state.metrics
+    tracer: LLMTracer | None = getattr(request.app.state, "tracer", None)
 
     rag_service = RagService(
         session=session,
@@ -103,6 +105,7 @@ async def send_conversation_message(
         llm_provider=llm_provider,
         reranker=reranker,
         metrics=metrics,
+        tracer=tracer,
     )
     return await rag_service.query(
         RagQueryRequest(

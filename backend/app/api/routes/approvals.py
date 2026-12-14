@@ -10,6 +10,7 @@ from app.api.dependencies import require_permission
 from app.auth.roles import Permission
 from app.core.config import Settings
 from app.core.metrics import MetricsCollector
+from app.core.tracing import LLMTracer
 from app.db.session import get_db_session
 from app.db.tenant import TenantContext
 from app.llm.chat import LLMProvider
@@ -38,6 +39,7 @@ def _build_workflow_service(
     storage: StorageBackend = request.app.state.storage_backend
     tool_registry: ToolRegistry = request.app.state.tool_registry
     metrics: MetricsCollector = request.app.state.metrics
+    tracer: LLMTracer | None = getattr(request.app.state, "tracer", None)
     return WorkflowService(
         session=session,
         tenant=tenant,
@@ -47,6 +49,7 @@ def _build_workflow_service(
         storage=storage,
         tool_registry=tool_registry,
         metrics=metrics,
+        tracer=tracer,
     )
 
 

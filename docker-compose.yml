@@ -112,6 +112,17 @@ services:
       RETENTION_CONVERSATIONS_DAYS: ${RETENTION_CONVERSATIONS_DAYS:-90}
       RETENTION_WORKFLOW_RUNS_DAYS: ${RETENTION_WORKFLOW_RUNS_DAYS:-180}
       RETENTION_INGESTION_JOBS_DAYS: ${RETENTION_INGESTION_JOBS_DAYS:-30}
+      TRACING_ENABLED: ${TRACING_ENABLED:-false}
+      TRACING_PROVIDER: ${TRACING_PROVIDER:-langfuse}
+      TRACING_REDACT_CONTENT: ${TRACING_REDACT_CONTENT:-true}
+      TRACING_TIMEOUT_SECONDS: ${TRACING_TIMEOUT_SECONDS:-5.0}
+      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-http://langfuse:3000}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      TRACING_LANGSMITH_ENABLED: ${TRACING_LANGSMITH_ENABLED:-false}
+      LANGSMITH_API_URL: ${LANGSMITH_API_URL:-https://api.smith.langchain.com}
+      LANGSMITH_API_KEY: ${LANGSMITH_API_KEY:-}
+      LANGSMITH_PROJECT: ${LANGSMITH_PROJECT:-enterprise-ai-platform}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-app_user}:${POSTGRES_PASSWORD:-change_me_local_only}@postgres:5432/${POSTGRES_DB:-enterprise_ai}
       REDIS_URL: redis://redis:6379/0
     ports:
@@ -214,7 +225,64 @@ services:
       - "${PROMETHEUS_PORT:-9090}:9090"
     mem_limit: 256m
 
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: enterprise-ai-grafana
+    profiles: ["observability"]
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change_me_local_only}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "${GRAFANA_PORT:-3001}:3000"
+    mem_limit: 256m
+
+  langfuse-db:
+    image: postgres:16-alpine
+    container_name: enterprise-ai-langfuse-db
+    profiles: ["tracing"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: ${LANGFUSE_DB_PASSWORD:-langfuse_local_only}
+      POSTGRES_DB: langfuse
+    volumes:
+      - langfuse_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    mem_limit: 256m
+
+  langfuse:
+    image: langfuse/langfuse:2
+    container_name: enterprise-ai-langfuse
+    profiles: ["tracing"]
+    restart: unless-stopped
+    depends_on:
+      langfuse-db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://langfuse:${LANGFUSE_DB_PASSWORD:-langfuse_local_only}@langfuse-db:5432/langfuse
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-change_me_local_only_nextauth_secret_32b}
+      SALT: ${LANGFUSE_SALT:-change_me_local_only_salt_value_32b}
+      NEXTAUTH_URL: http://localhost:${LANGFUSE_PORT:-3002}
+      TELEMETRY_ENABLED: "false"
+    ports:
+      - "${LANGFUSE_PORT:-3002}:3000"
+    mem_limit: 512m
+
 volumes:
   postgres_data:
   redis_data:
   document_storage:
+  grafana_data:
+  langfuse_data:
