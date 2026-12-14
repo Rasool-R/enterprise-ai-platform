@@ -81,8 +81,7 @@ async def test_document_upload_dedup_and_cross_tenant_isolation(
         row = (
             await session.execute(
                 text(
-                    "SELECT relrowsecurity, relforcerowsecurity "
-                    "FROM pg_class WHERE relname = 'documents'"
+                    "SELECT relrowsecurity, relforcerowsecurity " "FROM pg_class WHERE relname = 'documents'"
                 )
             )
         ).one()

@@ -101,8 +101,7 @@ class OpenAICompatibleEmbeddingProvider:
 
         if not self._api_key:
             raise ServiceUnavailableError(
-                "Embedding provider API key is not configured "
-                "(set EMBEDDING_API_KEY or LLM_API_KEY)."
+                "Embedding provider API key is not configured " "(set EMBEDDING_API_KEY or LLM_API_KEY)."
             )
 
         all_vectors: list[tuple[float, ...]] = []
@@ -162,9 +161,7 @@ class OpenAICompatibleEmbeddingProvider:
 
             if response.status_code >= 400:
                 logger.warning("embedding_request_http_error", status_code=response.status_code)
-                raise ServiceUnavailableError(
-                    f"Embedding provider returned HTTP {response.status_code}."
-                )
+                raise ServiceUnavailableError(f"Embedding provider returned HTTP {response.status_code}.")
 
             return self._parse_response(response.json(), expected_count=len(batch))
 
@@ -181,9 +178,7 @@ class OpenAICompatibleEmbeddingProvider:
 
         raw_items = body["data"]
         if len(raw_items) != expected_count:
-            raise ServiceUnavailableError(
-                "Embedding provider returned an unexpected number of vectors."
-            )
+            raise ServiceUnavailableError("Embedding provider returned an unexpected number of vectors.")
 
         indexed_vectors: dict[int, tuple[float, ...]] = {}
         for pos, item in enumerate(raw_items):

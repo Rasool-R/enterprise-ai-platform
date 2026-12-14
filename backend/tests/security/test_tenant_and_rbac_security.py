@@ -193,9 +193,7 @@ async def test_postgresql_rls_enforces_audit_log_isolation_at_database_layer(
         await session.execute(text("GRANT SELECT ON audit_logs TO rls_probe_role"))
         await session.execute(text("SET LOCAL ROLE rls_probe_role"))
         try:
-            await session.execute(
-                text("SELECT set_config('app.current_organization_id', '', true)")
-            )
+            await session.execute(text("SELECT set_config('app.current_organization_id', '', true)"))
             unset_count = await session.scalar(text("SELECT COUNT(*) FROM audit_logs"))
             assert unset_count == 0
 
@@ -268,9 +266,7 @@ async def test_rbac_blocks_privilege_escalation_across_roles(db_client: AsyncCli
     admin_h = {"Authorization": f"Bearer {admin_tok}"}
 
     # Viewer restrictions
-    assert (
-        await db_client.get("/api/v1/organizations/current", headers=viewer_h)
-    ).status_code == 200
+    assert (await db_client.get("/api/v1/organizations/current", headers=viewer_h)).status_code == 200
     assert (
         await db_client.patch(
             "/api/v1/organizations/current",
@@ -278,9 +274,7 @@ async def test_rbac_blocks_privilege_escalation_across_roles(db_client: AsyncCli
             json={"name": "Hijacked"},
         )
     ).status_code == 403
-    assert (
-        await db_client.get("/api/v1/organizations/current/members", headers=viewer_h)
-    ).status_code == 403
+    assert (await db_client.get("/api/v1/organizations/current/members", headers=viewer_h)).status_code == 403
     assert (
         await db_client.get("/api/v1/organizations/current/audit-logs", headers=viewer_h)
     ).status_code == 403

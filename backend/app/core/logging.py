@@ -51,8 +51,7 @@ def _is_sensitive_key(key: str) -> bool:
 def _redact_value(value: object) -> object:
     if isinstance(value, dict):
         return {
-            str(k): "[REDACTED]" if _is_sensitive_key(str(k)) else _redact_value(v)
-            for k, v in value.items()
+            str(k): "[REDACTED]" if _is_sensitive_key(str(k)) else _redact_value(v) for k, v in value.items()
         }
     if isinstance(value, list):
         return [_redact_value(item) for item in value]
@@ -97,9 +96,7 @@ def configure_logging(log_level: str = "INFO", log_format: LogFormat = "json") -
     ]
 
     renderer: Processor = (
-        structlog.processors.JSONRenderer()
-        if log_format == "json"
-        else structlog.dev.ConsoleRenderer()
+        structlog.processors.JSONRenderer() if log_format == "json" else structlog.dev.ConsoleRenderer()
     )
 
     structlog.configure(

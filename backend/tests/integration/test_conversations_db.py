@@ -82,9 +82,7 @@ async def test_multiturn_conversation_followup_rewrite_summary_isolation_and_rls
     )
     assert upload.status_code == 201
     doc_id = upload.json()["id"]
-    assert (
-        await db_client.post(f"/api/v1/documents/{doc_id}/ingest", headers=headers_a)
-    ).status_code == 200
+    assert (await db_client.post(f"/api/v1/documents/{doc_id}/ingest", headers=headers_a)).status_code == 200
 
     rewrite_calls = 0
 
@@ -169,19 +167,14 @@ async def test_multiturn_conversation_followup_rewrite_summary_isolation_and_rls
             json={"query": "Unauthorized read"},
         )
     ).status_code == 404
-    assert (
-        await db_client.get(f"/api/v1/conversations/{conv_id}", headers=headers_b)
-    ).status_code == 404
+    assert (await db_client.get(f"/api/v1/conversations/{conv_id}", headers=headers_b)).status_code == 404
 
     # Verify PostgreSQL RLS is enabled and forced on both conversation tables.
     async with db_session_factory() as session:
         for tbl in ("conversations", "conversation_messages"):
             row = (
                 await session.execute(
-                    text(
-                        "SELECT relrowsecurity, relforcerowsecurity "
-                        "FROM pg_class WHERE relname = :tbl"
-                    ),
+                    text("SELECT relrowsecurity, relforcerowsecurity " "FROM pg_class WHERE relname = :tbl"),
                     {"tbl": tbl},
                 )
             ).one()
@@ -193,9 +186,7 @@ async def test_multiturn_conversation_followup_rewrite_summary_isolation_and_rls
     assert deleted.status_code == 200
     assert deleted.json()["deleted"] is True
     assert deleted.json()["messages_deleted"] == 8
-    assert (
-        await db_client.get(f"/api/v1/conversations/{conv_id}", headers=headers_a)
-    ).status_code == 404
+    assert (await db_client.get(f"/api/v1/conversations/{conv_id}", headers=headers_a)).status_code == 404
 
     audits = await db_client.get("/api/v1/organizations/current/audit-logs", headers=headers_a)
     assert audits.status_code == 200

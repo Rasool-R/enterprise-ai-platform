@@ -47,9 +47,7 @@ def _collect_dependency_calls(dependant: Dependant) -> set[object]:
 
 def test_all_non_public_routes_enforce_tenant_authentication(app: FastAPI) -> None:
     protected_routes = [
-        route
-        for route in app.routes
-        if isinstance(route, APIRoute) and route.path not in _PUBLIC_PATHS
+        route for route in app.routes if isinstance(route, APIRoute) and route.path not in _PUBLIC_PATHS
     ]
     assert protected_routes
 

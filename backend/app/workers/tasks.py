@@ -209,9 +209,7 @@ async def execute_ingestion_job(
         )
         error_code = exc.error_code if isinstance(exc, AppError) else type(exc).__name__
         error_message = (exc.message if isinstance(exc, AppError) else str(exc))[:1000]
-        next_status = (
-            IngestionJobStatus.RETRYING.value if retryable else IngestionJobStatus.FAILED.value
-        )
+        next_status = IngestionJobStatus.RETRYING.value if retryable else IngestionJobStatus.FAILED.value
 
         async with session_factory() as session:
             await apply_rls_tenant_context(session, organization_id)

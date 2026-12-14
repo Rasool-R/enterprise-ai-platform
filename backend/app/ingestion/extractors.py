@@ -78,9 +78,7 @@ def _format_tabular_row(headers: list[str], cells: list[str]) -> str:
     """Format a spreadsheet or CSV row with column headers when available."""
     if headers and len(headers) >= len(cells):
         pairs = [
-            f"{headers[idx]}: {value}" if headers[idx] else value
-            for idx, value in enumerate(cells)
-            if value
+            f"{headers[idx]}: {value}" if headers[idx] else value for idx, value in enumerate(cells) if value
         ]
         if pairs:
             return " | ".join(pairs)

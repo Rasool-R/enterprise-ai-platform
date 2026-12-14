@@ -40,9 +40,7 @@ def _load_all_prompts() -> dict[tuple[str, str], PromptTemplate]:
         template = PromptTemplate.model_validate(payload)
         key = (template.prompt_id, template.version)
         if key in catalog:
-            raise ValueError(
-                f"Duplicate prompt definition for {template.prompt_id}@{template.version}."
-            )
+            raise ValueError(f"Duplicate prompt definition for {template.prompt_id}@{template.version}.")
         catalog[key] = template
     return catalog
 

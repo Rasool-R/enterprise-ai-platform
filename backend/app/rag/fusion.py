@@ -29,9 +29,7 @@ def fuse_reciprocal_rank(
         resolved_weights = [1.0] * len(ranked_lists)
 
     max_possible = sum(
-        resolved_weights[idx] / (k + 1.0)
-        for idx in non_empty_indices
-        if resolved_weights[idx] > 0.0
+        resolved_weights[idx] / (k + 1.0) for idx in non_empty_indices if resolved_weights[idx] > 0.0
     )
     if max_possible <= 0.0:
         return []

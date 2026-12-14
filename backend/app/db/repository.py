@@ -31,9 +31,7 @@ class TenantScopedRepository(Generic[ModelT]):
         return self._tenant.organization_id
 
     def _base_query(self) -> Select[tuple[ModelT]]:
-        return select(self._model).where(
-            self._model.organization_id == self._tenant.organization_id
-        )
+        return select(self._model).where(self._model.organization_id == self._tenant.organization_id)
 
     async def get_by_id(self, entity_id: uuid.UUID) -> ModelT | None:
         """Fetch an entity by primary key within the active tenant scope."""
@@ -43,9 +41,7 @@ class TenantScopedRepository(Generic[ModelT]):
 
     async def list_all(self, *, limit: int = 100, offset: int = 0) -> list[ModelT]:
         """List entities belonging to the active tenant."""
-        stmt = (
-            self._base_query().order_by(self._model.created_at.desc()).limit(limit).offset(offset)
-        )
+        stmt = self._base_query().order_by(self._model.created_at.desc()).limit(limit).offset(offset)
         result = await self._session.scalars(stmt)
         return list(result.all())
 

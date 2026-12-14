@@ -108,9 +108,7 @@ async def test_async_ingestion_idempotency_retry_recovery_isolation_and_rls(
 
     # Cross-tenant isolation: Org B cannot inspect Org A's job or document jobs.
     assert (await db_client.get(f"/api/v1/jobs/{job_id}", headers=headers_b)).status_code == 404
-    assert (
-        await db_client.get(f"/api/v1/documents/{doc_id}/jobs", headers=headers_b)
-    ).status_code == 404
+    assert (await db_client.get(f"/api/v1/documents/{doc_id}/jobs", headers=headers_b)).status_code == 404
 
     org_a_id = uuid.UUID(org_a["organization"]["id"])
     user_a_id = uuid.UUID(org_a["user"]["id"])

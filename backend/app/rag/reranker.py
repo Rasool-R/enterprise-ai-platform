@@ -91,9 +91,7 @@ class LexicalCrossTermReranker:
             idf[tok] = math.log((total_docs + 1.0) / (df + 1.0)) + 1.0
         total_idf = sum(idf.values()) or 1.0
 
-        bigrams = [
-            f"{query_tokens[idx]} {query_tokens[idx + 1]}" for idx in range(len(query_tokens) - 1)
-        ]
+        bigrams = [f"{query_tokens[idx]} {query_tokens[idx + 1]}" for idx in range(len(query_tokens) - 1)]
 
         rescored: list[RetrievedChunk] = []
         for chunk, tok_set in zip(chunks, chunk_token_sets, strict=True):
@@ -211,9 +209,7 @@ class HttpReranker:
 
                 if response.status_code >= 400:
                     logger.warning("reranker_http_error", status_code=response.status_code)
-                    raise ServiceUnavailableError(
-                        f"Reranker service returned HTTP {response.status_code}."
-                    )
+                    raise ServiceUnavailableError(f"Reranker service returned HTTP {response.status_code}.")
 
                 return self._parse_response(response.json(), chunks=chunks, top_n=top_n)
 

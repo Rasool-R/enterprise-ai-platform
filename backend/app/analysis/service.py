@@ -246,9 +246,7 @@ class DocumentAnalysisService:
             request.use_reranker if request.use_reranker is not None else True
         )
         effective_min_score = (
-            request.min_score
-            if request.min_score is not None
-            else self._settings.rag_min_similarity_score
+            request.min_score if request.min_score is not None else self._settings.rag_min_similarity_score
         )
         candidate_k = min(request.top_k_per_criterion * 2, self._settings.rag_max_top_k)
 
@@ -315,13 +313,9 @@ class DocumentAnalysisService:
                         top_k=candidate_k if should_rerank else request.top_k_per_criterion,
                     )
                 elif effective_mode == "keyword":
-                    candidates = keyword_hits[
-                        : candidate_k if should_rerank else request.top_k_per_criterion
-                    ]
+                    candidates = keyword_hits[: candidate_k if should_rerank else request.top_k_per_criterion]
                 else:
-                    candidates = dense_hits[
-                        : candidate_k if should_rerank else request.top_k_per_criterion
-                    ]
+                    candidates = dense_hits[: candidate_k if should_rerank else request.top_k_per_criterion]
 
                 if should_rerank and self._reranker is not None and candidates:
                     ranked = await self._reranker.rerank(

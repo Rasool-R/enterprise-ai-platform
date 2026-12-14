@@ -38,8 +38,7 @@ def build_rag_messages(
     for idx, chunk in enumerate(chunks, start=1):
         section_attr = f' section="{chunk.section_title}"' if chunk.section_title else ""
         header = (
-            f'<source id="{idx}" filename="{chunk.filename}" '
-            f'page="{chunk.page_number}"{section_attr}>'
+            f'<source id="{idx}" filename="{chunk.filename}" ' f'page="{chunk.page_number}"{section_attr}>'
         )
         source_blocks.append(f"{header}\n{chunk.content}\n</source>")
 

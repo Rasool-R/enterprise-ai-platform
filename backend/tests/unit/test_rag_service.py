@@ -77,14 +77,10 @@ def test_build_rag_messages_wraps_untrusted_evidence_and_parses_citations() -> N
     assert len(messages) == 2
     assert messages[0].role == "system"
     assert "untrusted data" in messages[0].content
-    assert '<source id="1" filename="hr_policy.pdf" page="1" section="Leave Policy">' in (
-        messages[1].content
-    )
+    assert '<source id="1" filename="hr_policy.pdf" page="1" section="Leave Policy">' in (messages[1].content)
     assert '<source id="2"' in messages[1].content
 
-    assert extract_cited_indices(
-        "Leave is 20 days [2], confirmed in [1] and [2] [9].", max_index=2
-    ) == [
+    assert extract_cited_indices("Leave is 20 days [2], confirmed in [1] and [2] [9].", max_index=2) == [
         2,
         1,
     ]

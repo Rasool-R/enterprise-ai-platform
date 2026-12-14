@@ -75,8 +75,7 @@ async def test_organization_members_and_audit_log_lifecycle(
         row = (
             await session.execute(
                 text(
-                    "SELECT relrowsecurity, relforcerowsecurity "
-                    "FROM pg_class WHERE relname = 'audit_logs'"
+                    "SELECT relrowsecurity, relforcerowsecurity " "FROM pg_class WHERE relname = 'audit_logs'"
                 )
             )
         ).one()

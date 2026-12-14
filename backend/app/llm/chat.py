@@ -110,9 +110,7 @@ class OpenAICompatibleLLMProvider:
             raise ValueError("Chat completion requires at least one message.")
 
         if not self._api_key:
-            raise ServiceUnavailableError(
-                "LLM provider API key is not configured (set LLM_API_KEY)."
-            )
+            raise ServiceUnavailableError("LLM provider API key is not configured (set LLM_API_KEY).")
 
         url = f"{self._api_base_url}/chat/completions"
         headers = {
@@ -150,9 +148,7 @@ class OpenAICompatibleLLMProvider:
 
                 if response.status_code >= 400:
                     logger.warning("llm_request_http_error", status_code=response.status_code)
-                    raise ServiceUnavailableError(
-                        f"LLM provider returned HTTP {response.status_code}."
-                    )
+                    raise ServiceUnavailableError(f"LLM provider returned HTTP {response.status_code}.")
 
                 latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
                 result = self._parse_response(response.json(), latency_ms=latency_ms)

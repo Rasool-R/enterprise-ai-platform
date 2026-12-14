@@ -94,15 +94,9 @@ async def test_ingest_reembed_cross_tenant_and_complete_deletion(
     assert {c["page_number"] for c in chunks} == {1, 2}
 
     # Cross-tenant isolation: Org B cannot ingest, inspect chunks, or delete Org A's document.
-    assert (
-        await db_client.post(f"/api/v1/documents/{doc_id}/ingest", headers=headers_b)
-    ).status_code == 404
-    assert (
-        await db_client.get(f"/api/v1/documents/{doc_id}/chunks", headers=headers_b)
-    ).status_code == 404
-    assert (
-        await db_client.delete(f"/api/v1/documents/{doc_id}", headers=headers_b)
-    ).status_code == 404
+    assert (await db_client.post(f"/api/v1/documents/{doc_id}/ingest", headers=headers_b)).status_code == 404
+    assert (await db_client.get(f"/api/v1/documents/{doc_id}/chunks", headers=headers_b)).status_code == 404
+    assert (await db_client.delete(f"/api/v1/documents/{doc_id}", headers=headers_b)).status_code == 404
 
     # Zero-downtime re-embedding cutover to a new model and vector dimension.
     org_a_id = uuid.UUID(org_a["organization"]["id"])
@@ -131,11 +125,7 @@ async def test_ingest_reembed_cross_tenant_and_complete_deletion(
         }
 
         all_embs = list(
-            (
-                await session.scalars(
-                    select(ChunkEmbedding).where(ChunkEmbedding.document_id == doc_id)
-                )
-            ).all()
+            (await session.scalars(select(ChunkEmbedding).where(ChunkEmbedding.document_id == doc_id))).all()
         )
         active_embs = [e for e in all_embs if e.is_active]
         inactive_embs = [e for e in all_embs if not e.is_active]
@@ -148,10 +138,7 @@ async def test_ingest_reembed_cross_tenant_and_complete_deletion(
         for table_name in ("document_chunks", "chunk_embeddings"):
             row = (
                 await session.execute(
-                    text(
-                        "SELECT relrowsecurity, relforcerowsecurity "
-                        "FROM pg_class WHERE relname = :tbl"
-                    ),
+                    text("SELECT relrowsecurity, relforcerowsecurity " "FROM pg_class WHERE relname = :tbl"),
                     {"tbl": table_name},
                 )
             ).one()
@@ -166,25 +153,15 @@ async def test_ingest_reembed_cross_tenant_and_complete_deletion(
     assert del_body["chunks_deleted"] == len(chunks)
     assert del_body["storage_deleted"] is True
 
-    assert (
-        await db_client.get(f"/api/v1/documents/{doc_id}", headers=headers_a)
-    ).status_code == 404
+    assert (await db_client.get(f"/api/v1/documents/{doc_id}", headers=headers_a)).status_code == 404
 
     async with db_session_factory() as session:
         await apply_rls_tenant_context(session, org_a_id)
         rem_chunks = list(
-            (
-                await session.scalars(
-                    select(DocumentChunk).where(DocumentChunk.document_id == doc_id)
-                )
-            ).all()
+            (await session.scalars(select(DocumentChunk).where(DocumentChunk.document_id == doc_id))).all()
         )
         rem_embs = list(
-            (
-                await session.scalars(
-                    select(ChunkEmbedding).where(ChunkEmbedding.document_id == doc_id)
-                )
-            ).all()
+            (await session.scalars(select(ChunkEmbedding).where(ChunkEmbedding.document_id == doc_id))).all()
         )
         assert rem_chunks == []
         assert rem_embs == []

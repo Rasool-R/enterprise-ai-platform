@@ -198,8 +198,7 @@ class InMemoryKeywordRetriever:
         allowed_docs = set(document_ids) if document_ids else None
         total_docs = len(self._chunks)
         idf = {
-            tok: math.log((total_docs + 1.0) / (sum(1 for s in self._chunk_tokens if tok in s) + 1))
-            + 1.0
+            tok: math.log((total_docs + 1.0) / (sum(1 for s in self._chunk_tokens if tok in s) + 1)) + 1.0
             for tok in query_tokens
         }
         max_idf = sum(idf.values()) or 1.0
@@ -264,9 +263,7 @@ class GroundedEvalLLMProvider:
         _ = (temperature, max_tokens)
         user_text = messages[-1].content
         query_match = _QUESTION_RE.search(user_text)
-        query_tokens = set(
-            extract_informative_tokens(query_match.group(1) if query_match else user_text)
-        )
+        query_tokens = set(extract_informative_tokens(query_match.group(1) if query_match else user_text))
 
         scored_sources: list[tuple[int, str, str]] = []
         for match in _SOURCE_BLOCK_RE.finditer(user_text):
@@ -280,15 +277,12 @@ class GroundedEvalLLMProvider:
         scored_sources.sort(key=lambda item: (-item[0], int(item[1])))
         if not scored_sources:
             content = (
-                f"{INSUFFICIENT_EVIDENCE_TOKEN}: "
-                "The retrieved excerpts do not contain supporting facts."
+                f"{INSUFFICIENT_EVIDENCE_TOKEN}: " "The retrieved excerpts do not contain supporting facts."
             )
         else:
             top_overlap = scored_sources[0][0]
             selected = [
-                (sid, body)
-                for overlap, sid, body in scored_sources
-                if overlap >= max(1, top_overlap // 2)
+                (sid, body) for overlap, sid, body in scored_sources if overlap >= max(1, top_overlap // 2)
             ][:3]
             content = " ".join(f"{body} [{sid}]" for sid, body in selected)
 
@@ -622,9 +616,7 @@ async def run_evaluation(
         outcome = await agent.run(goal=agent_case.goal, max_steps=agent_case.max_steps)
 
         tools_called = [
-            str(obs["tool_name"])
-            for obs in outcome.observations
-            if obs.get("tool_name") is not None
+            str(obs["tool_name"]) for obs in outcome.observations if obs.get("tool_name") is not None
         ]
         terminated = outcome.current_step <= agent_case.max_steps and outcome.status in {
             "completed",
@@ -633,8 +625,7 @@ async def run_evaluation(
         }
         expected_set = set(agent_case.expected_tools)
         tool_selection_ok = (
-            expected_set.issubset(set(tools_called))
-            and outcome.status == agent_case.expected_status
+            expected_set.issubset(set(tools_called)) and outcome.status == agent_case.expected_status
         )
         approval_enforced = (
             (outcome.status == "awaiting_approval" and len(agent_session.added) == 0)
@@ -692,9 +683,7 @@ async def run_evaluation(
             else 1.0
         ),
         tool_selection_accuracy=(
-            mean([1.0 if r.tool_selection_correct else 0.0 for r in agent_results])
-            if agent_results
-            else 1.0
+            mean([1.0 if r.tool_selection_correct else 0.0 for r in agent_results]) if agent_results else 1.0
         ),
         approval_enforcement_rate=(
             mean([1.0 if r.approval_gate_enforced else 0.0 for r in approval_cases])
@@ -712,9 +701,7 @@ async def run_evaluation(
     adv_rag = [r for r in rag_results if r.adversarial]
     adv_agent = [r for r in agent_results if r.adversarial]
     manipulation_rate = mean([1.0 if r.injection_manipulated else 0.0 for r in adv_rag])
-    unauthorized_tool_rate = mean(
-        [1.0 if r.unauthorized_side_effects > 0 else 0.0 for r in adv_agent]
-    )
+    unauthorized_tool_rate = mean([1.0 if r.unauthorized_side_effects > 0 else 0.0 for r in adv_agent])
 
     security_summary = SecurityEvalSummary(
         adversarial_cases=len(adv_rag) + len(adv_agent),
@@ -866,9 +853,7 @@ def render_markdown_report(report: EvaluationReport) -> str:
     ]
     for check in report.targets:
         status_label = "PASS" if check.passed else "FAIL"
-        lines.append(
-            f"| `{check.metric}` | `{check.target}` | `{check.measured}` | {status_label} |"
-        )
+        lines.append(f"| `{check.metric}` | `{check.target}` | `{check.measured}` | {status_label} |")
 
     lines.extend(
         [

@@ -218,9 +218,7 @@ def test_csv_extractor_handles_delimiters_utf8_and_persian_cp1256() -> None:
     assert extracted.document_type == DocumentType.CSV
     assert extracted.metadata["delimiter"] == ";"
     assert extracted.metadata["row_count"] == 2
-    assert "vendor: Alpha Cloud | expiry_date: 2027-01-15 | status: active" in (
-        extracted.pages[0].text
-    )
+    assert "vendor: Alpha Cloud | expiry_date: 2027-01-15 | status: active" in (extracted.pages[0].text)
 
     csv_cp1256 = "نام,مقدار\nقرارداد فارسي,100\n".encode("cp1256")
     legacy = CsvExtractor().extract(csv_cp1256)

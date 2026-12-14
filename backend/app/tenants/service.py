@@ -126,9 +126,7 @@ class TenantService:
             raise ForbiddenError("Only an organization owner can assign the owner role.")
 
         normalized_email = str(data.email).strip().lower()
-        user_result = await self._session.scalars(
-            select(User).where(User.email == normalized_email)
-        )
+        user_result = await self._session.scalars(select(User).where(User.email == normalized_email))
         user = user_result.one_or_none()
         created_new_user = False
 

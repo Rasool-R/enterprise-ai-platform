@@ -31,9 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.conftest import FakeEmbeddingProvider, FakeLLMProvider
 
-_ABLATION_DATASET = (
-    Path(__file__).resolve().parents[3] / "evals" / "datasets" / "retrieval_ablation_v1.json"
-)
+_ABLATION_DATASET = Path(__file__).resolve().parents[3] / "evals" / "datasets" / "retrieval_ablation_v1.json"
 
 
 class _NoopSession:

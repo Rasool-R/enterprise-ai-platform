@@ -80,9 +80,7 @@ class AuthService:
         normalized_email = str(data.email).strip().lower()
         normalized_slug = data.organization_slug.strip().lower()
 
-        existing_user = await self._session.scalar(
-            select(User.id).where(User.email == normalized_email)
-        )
+        existing_user = await self._session.scalar(select(User.id).where(User.email == normalized_email))
         if existing_user is not None:
             raise ConflictError("An account with this email already exists.")
 

@@ -153,9 +153,7 @@ class WorkflowAgent:
                 "next_action": "finish",
                 "final_answer": completion.content or None,
                 "error": (
-                    None
-                    if completion.content
-                    else "Agent planner returned empty or unparseable output."
+                    None if completion.content else "Agent planner returned empty or unparseable output."
                 ),
             }
 
@@ -179,9 +177,7 @@ class WorkflowAgent:
                 return {
                     **usage_update,
                     "next_action": "finish",
-                    "final_answer": (
-                        "Maximum workflow step limit reached before completing all tool calls."
-                    ),
+                    "final_answer": ("Maximum workflow step limit reached before completing all tool calls."),
                     "rationale": rationale,
                 }
 
@@ -194,9 +190,7 @@ class WorkflowAgent:
             }
 
         raw_answer = decision.get("final_answer")
-        final_answer = (
-            str(raw_answer).strip() if raw_answer is not None else completion.content.strip()
-        )
+        final_answer = str(raw_answer).strip() if raw_answer is not None else completion.content.strip()
         return {
             **usage_update,
             "next_action": "finish",
@@ -341,9 +335,7 @@ class WorkflowAgent:
                 current_step=final_step,
                 observations=final_observations,
                 pending_tool_name=str(final_state.get("pending_tool_name") or ""),
-                pending_tool_arguments=(
-                    dict(raw_pending_args) if isinstance(raw_pending_args, dict) else {}
-                ),
+                pending_tool_arguments=(dict(raw_pending_args) if isinstance(raw_pending_args, dict) else {}),
                 pending_rationale=(
                     str(final_state["pending_rationale"])
                     if final_state.get("pending_rationale") is not None

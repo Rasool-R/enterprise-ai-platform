@@ -153,8 +153,7 @@ def format_memory_context(window: MemoryWindow) -> str:
         sections.append(f"Earlier conversation summary:\n{window.summary}")
     if window.recent_turns:
         turn_lines = [
-            f"{'User' if t.role == 'user' else 'Assistant'}: {t.content}"
-            for t in window.recent_turns
+            f"{'User' if t.role == 'user' else 'Assistant'}: {t.content}" for t in window.recent_turns
         ]
         sections.append("Recent turns:\n" + "\n".join(turn_lines))
     return "\n\n".join(sections)

@@ -154,9 +154,7 @@ async def test_workflow_hitl_pause_approve_resume_isolation_and_rls(
     )
     assert doc_resp.status_code == 201
     doc_id = str(doc_resp.json()["id"])
-    assert (
-        await db_client.post(f"/api/v1/documents/{doc_id}/ingest", headers=owner_a_h)
-    ).status_code == 200
+    assert (await db_client.post(f"/api/v1/documents/{doc_id}/ingest", headers=owner_a_h)).status_code == 200
 
     planner_script: deque[str] = deque(
         [
@@ -232,9 +230,7 @@ async def test_workflow_hitl_pause_approve_resume_isolation_and_rls(
     assert (
         await db_client.post(f"/api/v1/approvals/{approval_id}/approve", headers=member_a_h)
     ).status_code == 403
-    assert (
-        await db_client.get(f"/api/v1/workflows/runs/{run_id}", headers=owner_b_h)
-    ).status_code == 404
+    assert (await db_client.get(f"/api/v1/workflows/runs/{run_id}", headers=owner_b_h)).status_code == 404
     assert (
         await db_client.post(f"/api/v1/approvals/{approval_id}/approve", headers=owner_b_h)
     ).status_code == 404
@@ -270,10 +266,7 @@ async def test_workflow_hitl_pause_approve_resume_isolation_and_rls(
         for table_name in ("workflow_runs", "approval_requests"):
             row = (
                 await session.execute(
-                    text(
-                        "SELECT relrowsecurity, relforcerowsecurity "
-                        "FROM pg_class WHERE relname = :tbl"
-                    ),
+                    text("SELECT relrowsecurity, relforcerowsecurity " "FROM pg_class WHERE relname = :tbl"),
                     {"tbl": table_name},
                 )
             ).one()

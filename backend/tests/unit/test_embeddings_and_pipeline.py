@@ -32,10 +32,7 @@ async def test_embedding_provider_batches_retries_and_accounts_cost() -> None:
         return httpx.Response(
             200,
             json={
-                "data": [
-                    {"index": idx, "embedding": [0.25, 0.5, 0.75, 1.0]}
-                    for idx, _ in enumerate(batch)
-                ],
+                "data": [{"index": idx, "embedding": [0.25, 0.5, 0.75, 1.0]} for idx, _ in enumerate(batch)],
                 "usage": {"prompt_tokens": len(batch) * 10},
             },
         )

@@ -128,9 +128,7 @@ def _split_oversized_span(
             break
 
         next_cursor = (
-            _find_overlap_start(text, cursor, split_end, overlap_chars)
-            if overlap_chars > 0
-            else split_end
+            _find_overlap_start(text, cursor, split_end, overlap_chars) if overlap_chars > 0 else split_end
         )
         if next_cursor <= cursor:
             next_cursor = split_end

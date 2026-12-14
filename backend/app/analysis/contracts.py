@@ -159,9 +159,7 @@ def _date_supported_by_source(
 
 
 def _has_contract_signal(doc: Document, chunks: Sequence[DocumentChunk]) -> bool:
-    combined = normalize_text(
-        f"{doc.filename}\n" + "\n".join(c.content for c in chunks[:5])
-    ).lower()
+    combined = normalize_text(f"{doc.filename}\n" + "\n".join(c.content for c in chunks[:5])).lower()
     return any(term in combined for term in _CONTRACT_SIGNAL_TERMS)
 
 
@@ -301,9 +299,7 @@ async def extract_contract_with_optional_llm_fallback(
     if not (1 <= raw_source_id <= len(ranked_chunks)):
         return deterministic, usage
 
-    preferred_cal: CalendarType | None = (
-        raw_calendar if raw_calendar in ("gregorian", "shamsi") else None
-    )
+    preferred_cal: CalendarType | None = raw_calendar if raw_calendar in ("gregorian", "shamsi") else None
     validated_date = parse_single_date(raw_expiry, preferred_calendar=preferred_cal)
     if validated_date is None:
         return deterministic, usage

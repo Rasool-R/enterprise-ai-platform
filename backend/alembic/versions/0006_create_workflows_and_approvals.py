@@ -84,8 +84,7 @@ def upgrade() -> None:
             ondelete="SET NULL",
         ),
         sa.CheckConstraint(
-            "status IN ('pending', 'running', 'awaiting_approval', "
-            "'completed', 'rejected', 'failed')",
+            "status IN ('pending', 'running', 'awaiting_approval', " "'completed', 'rejected', 'failed')",
             name="ck_workflow_runs_valid_status",
         ),
     )
@@ -170,12 +169,8 @@ def upgrade() -> None:
         ),
     )
 
-    op.create_index(
-        "ix_approval_requests_organization_id", "approval_requests", ["organization_id"]
-    )
-    op.create_index(
-        "ix_approval_requests_workflow_run_id", "approval_requests", ["workflow_run_id"]
-    )
+    op.create_index("ix_approval_requests_organization_id", "approval_requests", ["organization_id"])
+    op.create_index("ix_approval_requests_workflow_run_id", "approval_requests", ["workflow_run_id"])
     op.create_index(
         "ix_approval_requests_requested_by_user_id",
         "approval_requests",

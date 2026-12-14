@@ -41,11 +41,7 @@ class MembershipRepository(TenantScopedRepository[Membership]):
 
     async def get_with_user(self, membership_id: uuid.UUID) -> Membership | None:
         """Fetch a membership and its associated user within the active organization."""
-        stmt = (
-            self._base_query()
-            .where(Membership.id == membership_id)
-            .options(selectinload(Membership.user))
-        )
+        stmt = self._base_query().where(Membership.id == membership_id).options(selectinload(Membership.user))
         result = await self._session.scalars(stmt)
         return result.one_or_none()
 
