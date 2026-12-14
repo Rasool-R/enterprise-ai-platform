@@ -64,7 +64,10 @@ def create_app(
     resolved_storage = storage_backend or LocalStorageBackend(resolved_settings.storage_local_root)
     resolved_embeddings = embedding_provider or build_embedding_provider(resolved_settings)
     resolved_llm = llm_provider or build_llm_provider(resolved_settings)
-    resolved_tools = tool_registry or default_tool_registry(metrics=resolved_metrics)
+    resolved_tools = tool_registry or default_tool_registry(
+        metrics=resolved_metrics,
+        global_allowlist=resolved_settings.tool_allowlist_set,
+    )
     resolved_dispatcher = ingestion_dispatcher or CeleryIngestionDispatcher()
     resolved_reranker = reranker if reranker is not None else build_reranker(resolved_settings)
 

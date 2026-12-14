@@ -1,14 +1,16 @@
 """Built-in enterprise read-only and approval-gated side-effect tools."""
 
 import uuid
+from datetime import UTC, date, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
+from app.analysis.contracts import extract_contract_deterministic
 from app.auth.roles import Permission
 from app.core.metrics import MetricsCollector
 from app.ingestion.models import DocumentStatus
-from app.ingestion.repository import DocumentRepository
+from app.ingestion.repository import DocumentChunkRepository, DocumentRepository
 from app.rag.schemas import RagQueryRequest
 from app.rag.service import RagService
 from app.tenants.audit import AuditService
@@ -31,9 +33,7 @@ class SearchKnowledgeBaseTool(BaseTool[SearchKnowledgeBaseInput]):
     """Read-only tool querying the tenant's indexed pgvector knowledge base."""
 
     name = "search_knowledge_base"
-    description = (
-        "Search the organization's indexed documents and return a citation-grounded answer."
-    )
+    description = "Search the organization's indexed documents and return a citation-grounded answer."
     risk_level = ToolRiskLevel.READ_ONLY
     required_permission = Permission.RAG_QUERY
     requires_approval = False
@@ -109,6 +109,104 @@ class ListDocumentsTool(BaseTool[ListDocumentsInput]):
         }
 
 
+class AnalyzeExpiringContractsInput(BaseModel):
+    """Input schema for deterministic scanning of expiring contracts in the tenant."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    window_days: int = Field(default=90, ge=1, le=730)
+    reference_date: date | None = None
+    include_non_expiring: bool = False
+
+
+class AnalyzeExpiringContractsTool(BaseTool[AnalyzeExpiringContractsInput]):
+    """Read-only deterministic scanner identifying expiring Gregorian/Shamsi contracts and owners."""
+
+    name = "analyze_expiring_contracts"
+    description = (
+        "Deterministically scan ready organization documents for contracts expiring within "
+        "a target day window, returning Gregorian/Shamsi dates, owner emails, and citations."
+    )
+    risk_level = ToolRiskLevel.READ_ONLY
+    required_permission = Permission.RAG_QUERY
+    requires_approval = False
+
+    @property
+    def input_model(self) -> type[AnalyzeExpiringContractsInput]:
+        return AnalyzeExpiringContractsInput
+
+    async def run(
+        self,
+        params: AnalyzeExpiringContractsInput,
+        ctx: ToolExecutionContext,
+    ) -> dict[str, Any]:
+        ref_date = params.reference_date or datetime.now(tz=UTC).date()
+        doc_repo = DocumentRepository(session=ctx.session, tenant=ctx.tenant)
+        chunk_repo = DocumentChunkRepository(session=ctx.session, tenant=ctx.tenant)
+        docs = await doc_repo.list_documents(limit=50, status_filter=DocumentStatus.READY)
+
+        records = []
+        for doc in docs:
+            chunks = await chunk_repo.list_for_document(doc.id, limit=500)
+            rec = extract_contract_deterministic(
+                doc,
+                chunks,
+                reference_date=ref_date,
+                window_days=params.window_days,
+            )
+            if params.include_non_expiring or rec.status in {"expiring_within_window", "expired"}:
+                records.append(rec.model_dump(mode="json"))
+
+        return {
+            "reference_date": ref_date.isoformat(),
+            "window_days": params.window_days,
+            "total_documents_scanned": len(docs),
+            "matching_contracts_count": len(records),
+            "contracts": records,
+        }
+
+
+class DraftEmailNotificationInput(BaseModel):
+    """Input schema for drafting a non-sent stakeholder email notification for review."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    recipient_email: EmailStr
+    subject: str = Field(min_length=3, max_length=200)
+    message: str = Field(min_length=5, max_length=2000)
+    related_document_ids: list[uuid.UUID] = Field(default_factory=list, max_length=20)
+
+
+class DraftEmailNotificationTool(BaseTool[DraftEmailNotificationInput]):
+    """Read-only tool preparing a structured notification email draft without sending."""
+
+    name = "draft_email_notification"
+    description = "Prepare a structured email notification draft for review without sending it externally."
+    risk_level = ToolRiskLevel.READ_ONLY
+    required_permission = Permission.WORKFLOWS_RUN
+    requires_approval = False
+
+    @property
+    def input_model(self) -> type[DraftEmailNotificationInput]:
+        return DraftEmailNotificationInput
+
+    async def run(
+        self,
+        params: DraftEmailNotificationInput,
+        ctx: ToolExecutionContext,
+    ) -> dict[str, Any]:
+        return {
+            "draft_id": f"DRF-{uuid.uuid4().hex[:10].upper()}",
+            "status": "drafted",
+            "requires_approval_to_send": True,
+            "recipient_email": str(params.recipient_email),
+            "subject": params.subject,
+            "message": params.message,
+            "related_document_ids": [str(doc_id) for doc_id in params.related_document_ids],
+            "organization_id": str(ctx.tenant.organization_id),
+        }
+
+
 class CreateComplianceTicketInput(BaseModel):
     """Input schema for creating an audited compliance or action ticket."""
 
@@ -124,9 +222,7 @@ class CreateComplianceTicketTool(BaseTool[CreateComplianceTicketInput]):
     """Approval-gated side-effect tool creating an enterprise compliance ticket."""
 
     name = "create_compliance_ticket"
-    description = (
-        "Create a tracked compliance or renewal follow-up ticket. Requires human approval."
-    )
+    description = "Create a tracked compliance or renewal follow-up ticket. Requires human approval."
     risk_level = ToolRiskLevel.HIGH_IMPACT
     required_permission = Permission.TOOLS_EXECUTE
     requires_approval = True
@@ -210,14 +306,79 @@ class SendExternalNotificationTool(BaseTool[SendExternalNotificationInput]):
         }
 
 
-def default_tool_registry(*, metrics: MetricsCollector | None = None) -> ToolRegistry:
+class ScheduleCalendarReminderInput(BaseModel):
+    """Input schema for scheduling a renewal or compliance calendar reminder."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=3, max_length=200)
+    due_date: date
+    attendee_email: EmailStr
+    notes: str | None = Field(default=None, max_length=1000)
+    related_document_ids: list[uuid.UUID] = Field(default_factory=list, max_length=20)
+
+
+class ScheduleCalendarReminderTool(BaseTool[ScheduleCalendarReminderInput]):
+    """Approval-gated side-effect tool scheduling a calendar reminder event."""
+
+    name = "schedule_calendar_reminder"
+    description = (
+        "Schedule an organization calendar reminder for a contract renewal or compliance deadline. "
+        "Requires human approval."
+    )
+    risk_level = ToolRiskLevel.HIGH_IMPACT
+    required_permission = Permission.TOOLS_EXECUTE
+    requires_approval = True
+
+    @property
+    def input_model(self) -> type[ScheduleCalendarReminderInput]:
+        return ScheduleCalendarReminderInput
+
+    async def run(
+        self,
+        params: ScheduleCalendarReminderInput,
+        ctx: ToolExecutionContext,
+    ) -> dict[str, Any]:
+        reminder_id = f"CAL-{uuid.uuid4().hex[:10].upper()}"
+        audit = AuditService(session=ctx.session, tenant=ctx.tenant)
+        audit.record(
+            action="tool.calendar_reminder_scheduled",
+            resource_type="calendar_reminder",
+            resource_id=reminder_id,
+            details={
+                "due_date": params.due_date.isoformat(),
+                "attendee_domain": str(params.attendee_email).split("@")[-1],
+                "related_document_count": len(params.related_document_ids),
+            },
+        )
+        await ctx.session.flush()
+        return {
+            "reminder_id": reminder_id,
+            "status": "scheduled",
+            "title": params.title,
+            "due_date": params.due_date.isoformat(),
+            "attendee_email": str(params.attendee_email),
+            "related_document_ids": [str(doc_id) for doc_id in params.related_document_ids],
+            "organization_id": str(ctx.tenant.organization_id),
+        }
+
+
+def default_tool_registry(
+    *,
+    metrics: MetricsCollector | None = None,
+    global_allowlist: set[str] | None = None,
+) -> ToolRegistry:
     """Build the default enterprise tool registry."""
     return ToolRegistry(
         [
             SearchKnowledgeBaseTool(),
             ListDocumentsTool(),
+            AnalyzeExpiringContractsTool(),
+            DraftEmailNotificationTool(),
             CreateComplianceTicketTool(),
             SendExternalNotificationTool(),
+            ScheduleCalendarReminderTool(),
         ],
         metrics=metrics,
+        global_allowlist=global_allowlist,
     )

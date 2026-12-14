@@ -15,6 +15,12 @@ class WorkflowRunRepository(TenantScopedRepository[WorkflowRun]):
     def __init__(self, session: AsyncSession, tenant: TenantContext) -> None:
         super().__init__(session=session, tenant=tenant, model=WorkflowRun)
 
+    async def get_by_idempotency_key(self, idempotency_key: str) -> WorkflowRun | None:
+        """Return an existing run matching idempotency_key in the active organization."""
+        stmt = self._base_query().where(WorkflowRun.idempotency_key == idempotency_key).limit(1)
+        result = await self._session.scalars(stmt)
+        return result.one_or_none()
+
     async def list_runs(
         self,
         *,

@@ -1,4 +1,4 @@
-"""Human-in-the-Loop (HITL) approval review and decision endpoints."""
+"""Human-in-the-Loop (HITL) approval review, decision, and cancellation endpoints."""
 
 import uuid
 from typing import Annotated
@@ -105,7 +105,7 @@ async def approve_request(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     payload: ApprovalDecisionRequest | None = None,
 ) -> ApprovalDecisionResponse:
-    """Authorize and execute the paused tool call, then resume LangGraph execution."""
+    """Verify payload hash and expiry, execute the paused tool call, and resume LangGraph."""
     service = _build_workflow_service(request, tenant, session)
     return await service.approve_request(approval_id, payload or ApprovalDecisionRequest())
 
@@ -125,3 +125,20 @@ async def reject_request(
     """Deny the proposed tool call without executing side effects and mark run rejected."""
     service = _build_workflow_service(request, tenant, session)
     return await service.reject_request(approval_id, payload or ApprovalDecisionRequest())
+
+
+@router.post(
+    "/{approval_id}/cancel",
+    response_model=ApprovalDecisionResponse,
+    summary="Cancel a pending HITL approval request",
+)
+async def cancel_request(
+    request: Request,
+    approval_id: uuid.UUID,
+    tenant: Annotated[TenantContext, Depends(require_permission(Permission.WORKFLOWS_RUN))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    payload: ApprovalDecisionRequest | None = None,
+) -> ApprovalDecisionResponse:
+    """Cancel a pending approval request (requester or approver) with zero side effects."""
+    service = _build_workflow_service(request, tenant, session)
+    return await service.cancel_request(approval_id, payload or ApprovalDecisionRequest())

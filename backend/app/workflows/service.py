@@ -1,20 +1,26 @@
-"""Workflow persistence, HITL approval decisions, and LangGraph pause/resume service."""
+"""Workflow persistence, hardened HITL approval verification, cancellation, and resume service."""
 
+import hmac
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.roles import Permission
 from app.core.config import Settings
-from app.core.exceptions import ConflictError, NotFoundError
+from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.core.metrics import MetricsCollector
 from app.db.tenant import TenantContext
 from app.llm.chat import LLMProvider
 from app.llm.embeddings import EmbeddingProvider
 from app.storage.base import StorageBackend
 from app.tenants.audit import AuditService
-from app.tools.base import ToolExecutionContext, ToolRiskLevel
+from app.tools.base import (
+    ToolExecutionContext,
+    ToolRiskLevel,
+    compute_approval_payload_hash,
+)
 from app.tools.registry import ToolRegistry
 from app.workflows.agent import AgentExecutionOutcome, WorkflowAgent
 from app.workflows.models import ApprovalRequest, ApprovalStatus, WorkflowRun, WorkflowStatus
@@ -28,6 +34,24 @@ from app.workflows.schemas import (
     WorkflowStepTrace,
 )
 
+_TERMINAL_WORKFLOW_STATUSES: frozenset[str] = frozenset(
+    {
+        WorkflowStatus.COMPLETED.value,
+        WorkflowStatus.REJECTED.value,
+        WorkflowStatus.CANCELLED.value,
+        WorkflowStatus.FAILED.value,
+    }
+)
+
+
+def _is_approval_expired(approval: ApprovalRequest, *, now: datetime | None = None) -> bool:
+    if approval.status == ApprovalStatus.EXPIRED.value:
+        return True
+    if approval.status != ApprovalStatus.PENDING.value or approval.expires_at is None:
+        return False
+    current = now or datetime.now(tz=UTC)
+    return approval.expires_at <= current
+
 
 def _to_approval_response(approval: ApprovalRequest) -> ApprovalRequestResponse:
     return ApprovalRequestResponse(
@@ -36,16 +60,19 @@ def _to_approval_response(approval: ApprovalRequest) -> ApprovalRequestResponse:
         workflow_run_id=approval.workflow_run_id,
         requested_by_user_id=approval.requested_by_user_id,
         decided_by_user_id=approval.decided_by_user_id,
+        cancelled_by_user_id=approval.cancelled_by_user_id,
         tool_name=approval.tool_name,
         risk_level=ToolRiskLevel(approval.risk_level),
         tool_arguments=dict(approval.tool_arguments),
+        payload_hash=approval.payload_hash,
         rationale=approval.rationale,
         status=ApprovalStatus(approval.status),
+        expires_at=approval.expires_at,
+        is_expired=_is_approval_expired(approval),
         decision_comment=approval.decision_comment,
         decided_at=approval.decided_at,
-        execution_result=(
-            dict(approval.execution_result) if approval.execution_result is not None else None
-        ),
+        cancelled_at=approval.cancelled_at,
+        execution_result=(dict(approval.execution_result) if approval.execution_result is not None else None),
         created_at=approval.created_at,
         updated_at=approval.updated_at,
     )
@@ -70,6 +97,7 @@ def _to_workflow_response(
         id=run.id,
         organization_id=run.organization_id,
         created_by_user_id=run.created_by_user_id,
+        idempotency_key=run.idempotency_key,
         status=WorkflowStatus(run.status),
         goal=run.goal,
         max_steps=run.max_steps,
@@ -78,16 +106,14 @@ def _to_workflow_response(
         error_message=run.error_message,
         steps=_parse_step_traces(run.state_snapshot),
         usage_summary=dict(run.usage_summary),
-        pending_approval=(
-            _to_approval_response(pending_approval) if pending_approval is not None else None
-        ),
+        pending_approval=(_to_approval_response(pending_approval) if pending_approval is not None else None),
         created_at=run.created_at,
         updated_at=run.updated_at,
     )
 
 
 class WorkflowService:
-    """Orchestrates tenant-scoped LangGraph runs, persistence, and HITL approvals."""
+    """Orchestrates tenant-scoped LangGraph runs, persistence, and hardened HITL approvals."""
 
     def __init__(
         self,
@@ -113,7 +139,13 @@ class WorkflowService:
         self._approval_repo = ApprovalRequestRepository(session=session, tenant=tenant)
         self._audit = AuditService(session=session, tenant=tenant)
 
-    def _build_tool_context(self, *, approved: bool) -> ToolExecutionContext:
+    def _build_tool_context(
+        self,
+        *,
+        approved: bool,
+        workflow_run_id: uuid.UUID | None = None,
+        approval_request_id: uuid.UUID | None = None,
+    ) -> ToolExecutionContext:
         return ToolExecutionContext(
             tenant=self._tenant,
             session=self._session,
@@ -122,13 +154,19 @@ class WorkflowService:
             llm_provider=self._llm,
             storage=self._storage,
             approved=approved,
+            workflow_run_id=workflow_run_id,
+            approval_request_id=approval_request_id,
+            record_execution=True,
         )
 
-    def _build_agent(self) -> WorkflowAgent:
+    def _build_agent(self, *, workflow_run_id: uuid.UUID) -> WorkflowAgent:
         return WorkflowAgent(
             llm_provider=self._llm,
             tool_registry=self._tools,
-            tool_context=self._build_tool_context(approved=False),
+            tool_context=self._build_tool_context(
+                approved=False,
+                workflow_run_id=workflow_run_id,
+            ),
         )
 
     async def _apply_outcome(
@@ -156,6 +194,13 @@ class WorkflowService:
         if outcome.status == "awaiting_approval" and outcome.pending_tool_name:
             tool = self._tools.get(outcome.pending_tool_name)
             run.status = WorkflowStatus.AWAITING_APPROVAL.value
+            payload_hash = compute_approval_payload_hash(
+                organization_id=self._tenant.organization_id,
+                workflow_run_id=run.id,
+                tool_name=tool.name,
+                tool_arguments=outcome.pending_tool_arguments,
+            )
+            expires_at = datetime.now(tz=UTC) + timedelta(minutes=self._settings.approval_default_ttl_minutes)
             approval = ApprovalRequest(
                 id=uuid.uuid4(),
                 organization_id=self._tenant.organization_id,
@@ -164,8 +209,10 @@ class WorkflowService:
                 tool_name=tool.name,
                 risk_level=tool.risk_level.value,
                 tool_arguments=outcome.pending_tool_arguments,
+                payload_hash=payload_hash,
                 rationale=outcome.pending_rationale,
                 status=ApprovalStatus.PENDING.value,
+                expires_at=expires_at,
             )
             self._approval_repo.add(approval)
             await self._session.flush()
@@ -177,6 +224,8 @@ class WorkflowService:
                     "approval_id": str(approval.id),
                     "tool_name": tool.name,
                     "risk_level": tool.risk_level.value,
+                    "payload_hash": payload_hash,
+                    "expires_at": expires_at.isoformat(),
                     "step": run.current_step,
                 },
             )
@@ -237,11 +286,23 @@ class WorkflowService:
         return None
 
     async def start_run(self, data: WorkflowRunCreateRequest) -> WorkflowRunResponse:
-        """Create and execute a new tenant-scoped LangGraph workflow run."""
+        """Create and execute a tenant-scoped workflow run with optional idempotency."""
+        if data.idempotency_key is not None:
+            existing = await self._run_repo.get_by_idempotency_key(data.idempotency_key)
+            if existing is not None:
+                pending = (
+                    await self._approval_repo.get_pending_for_run(existing.id)
+                    if existing.status == WorkflowStatus.AWAITING_APPROVAL.value
+                    else None
+                )
+                return _to_workflow_response(existing, pending_approval=pending)
+
+        run_id = uuid.uuid4()
         run = WorkflowRun(
-            id=uuid.uuid4(),
+            id=run_id,
             organization_id=self._tenant.organization_id,
             created_by_user_id=self._tenant.user_id,
+            idempotency_key=data.idempotency_key,
             status=WorkflowStatus.RUNNING.value,
             goal=data.goal,
             max_steps=data.max_steps,
@@ -256,10 +317,13 @@ class WorkflowService:
             action="workflow.started",
             resource_type="workflow_run",
             resource_id=run.id,
-            details={"max_steps": data.max_steps},
+            details={
+                "max_steps": data.max_steps,
+                "has_idempotency_key": data.idempotency_key is not None,
+            },
         )
 
-        agent = self._build_agent()
+        agent = self._build_agent(workflow_run_id=run.id)
         outcome = await agent.run(goal=data.goal, max_steps=data.max_steps)
         pending_approval = await self._apply_outcome(run, outcome)
 
@@ -305,6 +369,79 @@ class WorkflowService:
         )
         return _to_workflow_response(run, pending_approval=pending)
 
+    async def cancel_run(
+        self,
+        run_id: uuid.UUID,
+        data: ApprovalDecisionRequest,
+    ) -> WorkflowRunResponse:
+        """Cancel an active or paused workflow run and invalidate any pending approval."""
+        run = await self._run_repo.get_by_id(run_id)
+        if run is None:
+            raise NotFoundError("Workflow run not found.")
+
+        is_creator = run.created_by_user_id == self._tenant.user_id
+        can_manage = self._tenant.has_permission(Permission.APPROVALS_DECIDE)
+        if not (is_creator or can_manage):
+            raise ForbiddenError("Only the workflow creator or an approver may cancel this run.")
+
+        if run.status in _TERMINAL_WORKFLOW_STATUSES:
+            raise ConflictError(f"Workflow run is already in terminal status '{run.status}'.")
+
+        now = datetime.now(tz=UTC)
+        pending = await self._approval_repo.get_pending_for_run(run.id)
+        if pending is not None:
+            pending.status = ApprovalStatus.CANCELLED.value
+            pending.cancelled_by_user_id = self._tenant.user_id
+            pending.cancelled_at = now
+            pending.decision_comment = data.comment or "Cancelled with parent workflow run."
+            pending.execution_result = None
+            self._audit.record(
+                action="approval.cancelled",
+                resource_type="approval_request",
+                resource_id=pending.id,
+                details={
+                    "workflow_run_id": str(run.id),
+                    "tool_name": pending.tool_name,
+                    "risk_level": pending.risk_level,
+                },
+            )
+            if self._metrics is not None:
+                self._metrics.record_approval_event(
+                    decision="cancelled",
+                    risk_level=pending.risk_level,
+                )
+
+        observations = list(run.state_snapshot.get("observations", []))
+        observations.append(
+            {
+                "step": run.current_step,
+                "action": "workflow_cancelled",
+                "tool_name": pending.tool_name if pending is not None else None,
+                "status": "cancelled",
+                "rationale": data.comment or "Workflow cancelled by authorized user.",
+            }
+        )
+        run.state_snapshot = {"observations": observations}
+        run.status = WorkflowStatus.CANCELLED.value
+        reason_suffix = f" Reason: {data.comment}" if data.comment else ""
+        run.final_answer = f"Workflow cancelled prior to completion.{reason_suffix}"
+
+        self._audit.record(
+            action="workflow.cancelled",
+            resource_type="workflow_run",
+            resource_id=run.id,
+            details={"step": run.current_step},
+        )
+        if self._metrics is not None:
+            self._metrics.record_workflow_outcome(
+                status=WorkflowStatus.CANCELLED.value,
+                llm_model=self._llm.model_name,
+            )
+
+        await self._session.commit()
+        await self._session.refresh(run)
+        return _to_workflow_response(run, pending_approval=None)
+
     async def list_approvals(
         self,
         *,
@@ -334,20 +471,95 @@ class WorkflowService:
         approval_id: uuid.UUID,
         data: ApprovalDecisionRequest,
     ) -> ApprovalDecisionResponse:
-        """Approve a pending tool call, execute it, and resume the LangGraph workflow."""
+        """Re-verify state, expiry, and payload hash, then execute tool and resume LangGraph."""
         approval = await self._approval_repo.get_by_id(approval_id)
         if approval is None:
             raise NotFoundError("Approval request not found.")
         if approval.status != ApprovalStatus.PENDING.value:
-            raise ConflictError("Approval request has already been decided.")
+            raise ConflictError(f"Approval request cannot be approved from status '{approval.status}'.")
 
         run = await self._run_repo.get_by_id(approval.workflow_run_id)
         if run is None:
             raise NotFoundError("Associated workflow run not found.")
+
+        now = datetime.now(tz=UTC)
+        if _is_approval_expired(approval, now=now):
+            approval.status = ApprovalStatus.EXPIRED.value
+            approval.decision_comment = "Approval request expired before authorization."
+            approval.execution_result = None
+            if run.status == WorkflowStatus.AWAITING_APPROVAL.value:
+                run.status = WorkflowStatus.FAILED.value
+                run.error_message = "Pending approval request expired before decision."
+            self._audit.record(
+                action="approval.expired",
+                resource_type="approval_request",
+                resource_id=approval.id,
+                details={
+                    "workflow_run_id": str(run.id),
+                    "tool_name": approval.tool_name,
+                    "risk_level": approval.risk_level,
+                },
+            )
+            if self._metrics is not None:
+                self._metrics.record_approval_event(
+                    decision="expired",
+                    risk_level=approval.risk_level,
+                )
+            await self._session.commit()
+            raise ConflictError("Approval request has expired and cannot be executed.")
+
         if run.status != WorkflowStatus.AWAITING_APPROVAL.value:
             raise ConflictError("Workflow run is not awaiting approval.")
 
-        approved_ctx = self._build_tool_context(approved=True)
+        # Re-verify cryptographic payload integrity before executing any side effect.
+        recomputed_hash = compute_approval_payload_hash(
+            organization_id=approval.organization_id,
+            workflow_run_id=approval.workflow_run_id,
+            tool_name=approval.tool_name,
+            tool_arguments=dict(approval.tool_arguments),
+        )
+        if not approval.payload_hash or not hmac.compare_digest(
+            recomputed_hash,
+            approval.payload_hash,
+        ):
+            approval.status = ApprovalStatus.CANCELLED.value
+            approval.cancelled_by_user_id = self._tenant.user_id
+            approval.cancelled_at = now
+            approval.decision_comment = "Approval invalidated due to payload integrity mismatch."
+            approval.execution_result = None
+            run.status = WorkflowStatus.FAILED.value
+            run.error_message = "Approval invalidated due to payload hash mismatch."
+            self._audit.record(
+                action="approval.integrity_violation",
+                resource_type="approval_request",
+                resource_id=approval.id,
+                details={
+                    "workflow_run_id": str(run.id),
+                    "tool_name": approval.tool_name,
+                    "risk_level": approval.risk_level,
+                },
+            )
+            if self._metrics is not None:
+                self._metrics.record_approval_event(
+                    decision="integrity_violation",
+                    risk_level=approval.risk_level,
+                )
+            await self._session.commit()
+            raise ConflictError(
+                "Approval payload integrity verification failed; request has been invalidated."
+            )
+
+        if data.expected_payload_hash is not None and not hmac.compare_digest(
+            data.expected_payload_hash,
+            recomputed_hash,
+        ):
+            raise ConflictError("Provided expected_payload_hash does not match the pending approval payload.")
+
+        approved_ctx = self._build_tool_context(
+            approved=True,
+            workflow_run_id=run.id,
+            approval_request_id=approval.id,
+        )
         tool_result = await self._tools.execute(
             approval.tool_name,
             dict(approval.tool_arguments),
@@ -356,7 +568,7 @@ class WorkflowService:
 
         approval.status = ApprovalStatus.APPROVED.value
         approval.decided_by_user_id = self._tenant.user_id
-        approval.decided_at = datetime.now(tz=UTC)
+        approval.decided_at = now
         approval.decision_comment = data.comment
         approval.execution_result = tool_result.output
 
@@ -368,6 +580,7 @@ class WorkflowService:
                 "workflow_run_id": str(run.id),
                 "tool_name": approval.tool_name,
                 "risk_level": approval.risk_level,
+                "payload_hash": recomputed_hash,
             },
         )
         if self._metrics is not None:
@@ -394,7 +607,7 @@ class WorkflowService:
         prior_total = int(prior_usage.get("total_tokens", 0))
         prior_cost = float(prior_usage.get("estimated_cost_usd", 0.0))
 
-        agent = self._build_agent()
+        agent = self._build_agent(workflow_run_id=run.id)
         outcome = await agent.run(
             goal=run.goal,
             max_steps=run.max_steps,
@@ -434,7 +647,7 @@ class WorkflowService:
         if approval is None:
             raise NotFoundError("Approval request not found.")
         if approval.status != ApprovalStatus.PENDING.value:
-            raise ConflictError("Approval request has already been decided.")
+            raise ConflictError(f"Approval request cannot be rejected from status '{approval.status}'.")
 
         run = await self._run_repo.get_by_id(approval.workflow_run_id)
         if run is None:
@@ -461,9 +674,7 @@ class WorkflowService:
         run.state_snapshot = {"observations": observations}
         run.status = WorkflowStatus.REJECTED.value
         reason_suffix = f" Reason: {data.comment}" if data.comment else ""
-        run.final_answer = (
-            f"Workflow halted because tool '{approval.tool_name}' was rejected.{reason_suffix}"
-        )
+        run.final_answer = f"Workflow halted because tool '{approval.tool_name}' was rejected.{reason_suffix}"
 
         self._audit.record(
             action="approval.rejected",
@@ -482,6 +693,81 @@ class WorkflowService:
             )
             self._metrics.record_workflow_outcome(
                 status=WorkflowStatus.REJECTED.value,
+                llm_model=self._llm.model_name,
+            )
+
+        await self._session.commit()
+        await self._session.refresh(approval)
+        await self._session.refresh(run)
+
+        return ApprovalDecisionResponse(
+            approval=_to_approval_response(approval),
+            workflow_run=_to_workflow_response(run, pending_approval=None),
+        )
+
+    async def cancel_request(
+        self,
+        approval_id: uuid.UUID,
+        data: ApprovalDecisionRequest,
+    ) -> ApprovalDecisionResponse:
+        """Cancel a pending approval request (allowed for requester or approver) and halt run."""
+        approval = await self._approval_repo.get_by_id(approval_id)
+        if approval is None:
+            raise NotFoundError("Approval request not found.")
+
+        is_requester = approval.requested_by_user_id == self._tenant.user_id
+        can_decide = self._tenant.has_permission(Permission.APPROVALS_DECIDE)
+        if not (is_requester or can_decide):
+            raise ForbiddenError(
+                "Only the requester or an authorized approver may cancel this approval request."
+            )
+
+        if approval.status != ApprovalStatus.PENDING.value:
+            raise ConflictError(f"Approval request cannot be cancelled from status '{approval.status}'.")
+
+        run = await self._run_repo.get_by_id(approval.workflow_run_id)
+        if run is None:
+            raise NotFoundError("Associated workflow run not found.")
+
+        now = datetime.now(tz=UTC)
+        approval.status = ApprovalStatus.CANCELLED.value
+        approval.cancelled_by_user_id = self._tenant.user_id
+        approval.cancelled_at = now
+        approval.decision_comment = data.comment
+        approval.execution_result = None
+
+        observations = list(run.state_snapshot.get("observations", []))
+        observations.append(
+            {
+                "step": run.current_step,
+                "action": "approval_cancelled",
+                "tool_name": approval.tool_name,
+                "status": "cancelled",
+                "rationale": data.comment or "Cancelled prior to authorization.",
+            }
+        )
+        run.state_snapshot = {"observations": observations}
+        run.status = WorkflowStatus.CANCELLED.value
+        reason_suffix = f" Reason: {data.comment}" if data.comment else ""
+        run.final_answer = f"Workflow cancelled before executing tool '{approval.tool_name}'.{reason_suffix}"
+
+        self._audit.record(
+            action="approval.cancelled",
+            resource_type="approval_request",
+            resource_id=approval.id,
+            details={
+                "workflow_run_id": str(run.id),
+                "tool_name": approval.tool_name,
+                "risk_level": approval.risk_level,
+            },
+        )
+        if self._metrics is not None:
+            self._metrics.record_approval_event(
+                decision="cancelled",
+                risk_level=approval.risk_level,
+            )
+            self._metrics.record_workflow_outcome(
+                status=WorkflowStatus.CANCELLED.value,
                 llm_model=self._llm.model_name,
             )
 

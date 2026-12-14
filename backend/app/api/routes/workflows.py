@@ -1,4 +1,4 @@
-"""Agent workflow execution and inspection HTTP endpoints."""
+"""Agent workflow execution, inspection, and cancellation HTTP endpoints."""
 
 import uuid
 from typing import Annotated
@@ -17,7 +17,11 @@ from app.llm.embeddings import EmbeddingProvider
 from app.storage.base import StorageBackend
 from app.tools.registry import ToolRegistry
 from app.workflows.models import WorkflowStatus
-from app.workflows.schemas import WorkflowRunCreateRequest, WorkflowRunResponse
+from app.workflows.schemas import (
+    ApprovalDecisionRequest,
+    WorkflowRunCreateRequest,
+    WorkflowRunResponse,
+)
 from app.workflows.service import WorkflowService
 
 router = APIRouter(prefix="/workflows", tags=["workflows"])
@@ -95,3 +99,20 @@ async def get_workflow_run(
     """Return status, step trace, usage summary, and pending approval for one run."""
     service = _build_workflow_service(request, tenant, session)
     return await service.get_run(run_id)
+
+
+@router.post(
+    "/runs/{run_id}/cancel",
+    response_model=WorkflowRunResponse,
+    summary="Cancel an active or paused workflow run",
+)
+async def cancel_workflow_run(
+    request: Request,
+    run_id: uuid.UUID,
+    tenant: Annotated[TenantContext, Depends(require_permission(Permission.WORKFLOWS_RUN))],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    payload: ApprovalDecisionRequest | None = None,
+) -> WorkflowRunResponse:
+    """Cancel a workflow run and invalidate any pending HITL approval request."""
+    service = _build_workflow_service(request, tenant, session)
+    return await service.cancel_run(run_id, payload or ApprovalDecisionRequest())

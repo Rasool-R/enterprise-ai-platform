@@ -87,6 +87,10 @@ class Settings(BaseSettings):
     conversation_max_window_messages: int = Field(default=6, ge=2, le=40)
     conversation_max_memory_tokens: int = Field(default=600, ge=128, le=8000)
 
+    approval_default_ttl_minutes: int = Field(default=60, ge=1, le=10080)
+    tool_default_timeout_seconds: float = Field(default=30.0, ge=0.1, le=300.0)
+    tool_allowed_names: str = ""
+
     log_level: LogLevel = "INFO"
     log_format: LogFormat = "json"
 
@@ -144,6 +148,12 @@ class Settings(BaseSettings):
     def cors_origin_list(self) -> list[str]:
         """Return configured CORS origins as a normalized list."""
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def tool_allowlist_set(self) -> set[str] | None:
+        """Return optional global tool allowlist, or None if all registered tools are permitted."""
+        names = {item.strip() for item in self.tool_allowed_names.split(",") if item.strip()}
+        return names or None
 
     @property
     def resolved_embedding_api_base_url(self) -> str:

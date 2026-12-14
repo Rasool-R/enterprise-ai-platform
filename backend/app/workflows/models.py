@@ -1,4 +1,4 @@
-"""ORM models for tenant-scoped agent workflow runs and HITL approval requests."""
+"""ORM models for tenant-scoped agent workflow runs and hardened HITL approval requests."""
 
 import uuid
 from datetime import datetime
@@ -30,15 +30,18 @@ class WorkflowStatus(StrEnum):
     AWAITING_APPROVAL = "awaiting_approval"
     COMPLETED = "completed"
     REJECTED = "rejected"
+    CANCELLED = "cancelled"
     FAILED = "failed"
 
 
 class ApprovalStatus(StrEnum):
-    """Decision states of a Human-in-the-Loop approval request."""
+    """Decision and terminal lifecycle states of a Human-in-the-Loop approval request."""
 
     PENDING = "pending"
     APPROVED = "approved"
     REJECTED = "rejected"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
 
 
 _VALID_WORKFLOW_STATUSES_SQL = ", ".join(f"'{s.value}'" for s in WorkflowStatus)
@@ -53,6 +56,13 @@ class WorkflowRun(TenantEntity):
     __table_args__ = (
         CheckConstraint(f"status IN ({_VALID_WORKFLOW_STATUSES_SQL})", name="valid_status"),
         Index("ix_workflow_runs_org_status", "organization_id", "status"),
+        Index(
+            "uq_workflow_runs_org_idempotency_key",
+            "organization_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("idempotency_key IS NOT NULL"),
+        ),
     )
 
     created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -61,6 +71,7 @@ class WorkflowRun(TenantEntity):
         nullable=True,
         index=True,
     )
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     status: Mapped[str] = mapped_column(
         String(32),
         nullable=False,
@@ -97,13 +108,14 @@ class WorkflowRun(TenantEntity):
 
 
 class ApprovalRequest(TenantEntity):
-    """Human-in-the-Loop approval gate pausing a high-impact tool call."""
+    """Human-in-the-Loop approval gate with payload hash binding, expiry, and cancellation."""
 
     __tablename__ = "approval_requests"
     __table_args__ = (
         CheckConstraint(f"status IN ({_VALID_APPROVAL_STATUSES_SQL})", name="valid_status"),
         CheckConstraint(f"risk_level IN ({_VALID_RISK_LEVELS_SQL})", name="valid_risk_level"),
         Index("ix_approval_requests_org_status", "organization_id", "status"),
+        Index("ix_approval_requests_expires_at", "organization_id", "status", "expires_at"),
     )
 
     workflow_run_id: Mapped[uuid.UUID] = mapped_column(
@@ -124,6 +136,12 @@ class ApprovalRequest(TenantEntity):
         nullable=True,
         index=True,
     )
+    cancelled_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     tool_name: Mapped[str] = mapped_column(String(128), nullable=False)
     risk_level: Mapped[str] = mapped_column(String(32), nullable=False)
     tool_arguments: Mapped[dict[str, Any]] = mapped_column(
@@ -132,6 +150,12 @@ class ApprovalRequest(TenantEntity):
         default=dict,
         server_default=text("'{}'::jsonb"),
     )
+    payload_hash: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        default="",
+        server_default=text("''"),
+    )
     rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(
         String(32),
@@ -139,6 +163,8 @@ class ApprovalRequest(TenantEntity):
         default=ApprovalStatus.PENDING.value,
         server_default=text("'pending'"),
     )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     decision_comment: Mapped[str | None] = mapped_column(Text, nullable=True)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     execution_result: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)

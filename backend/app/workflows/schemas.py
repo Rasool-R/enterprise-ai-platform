@@ -1,4 +1,4 @@
-"""Pydantic request and response schemas for agent workflows and HITL approvals."""
+"""Pydantic request and response schemas for agent workflows and hardened HITL approvals."""
 
 import uuid
 from datetime import datetime
@@ -15,6 +15,7 @@ class WorkflowRunCreateRequest(BaseModel):
 
     goal: str = Field(min_length=2, max_length=4000)
     max_steps: int = Field(default=5, ge=1, le=10)
+    idempotency_key: str | None = Field(default=None, max_length=128)
 
     @field_validator("goal")
     @classmethod
@@ -24,11 +25,20 @@ class WorkflowRunCreateRequest(BaseModel):
             raise ValueError("Goal must contain at least 2 non-whitespace characters.")
         return cleaned
 
+    @field_validator("idempotency_key")
+    @classmethod
+    def clean_idempotency_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
 
 class ApprovalDecisionRequest(BaseModel):
-    """Optional human reviewer comment attached to an approve/reject decision."""
+    """Reviewer comment and optional payload hash assertion for approve/reject/cancel."""
 
     comment: str | None = Field(default=None, max_length=1000)
+    expected_payload_hash: str | None = Field(default=None, min_length=64, max_length=64)
 
     @field_validator("comment")
     @classmethod
@@ -37,6 +47,13 @@ class ApprovalDecisionRequest(BaseModel):
             return None
         cleaned = value.strip()
         return cleaned or None
+
+    @field_validator("expected_payload_hash")
+    @classmethod
+    def normalize_hash(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip().lower()
 
 
 class WorkflowStepTrace(BaseModel):
@@ -52,31 +69,37 @@ class WorkflowStepTrace(BaseModel):
 
 
 class ApprovalRequestResponse(BaseModel):
-    """Serialized HITL approval request awaiting or recording a human decision."""
+    """Serialized HITL approval request with cryptographic hash, expiry, and decision info."""
 
     id: uuid.UUID
     organization_id: uuid.UUID
     workflow_run_id: uuid.UUID
     requested_by_user_id: uuid.UUID | None
     decided_by_user_id: uuid.UUID | None
+    cancelled_by_user_id: uuid.UUID | None = None
     tool_name: str
     risk_level: ToolRiskLevel
     tool_arguments: dict[str, Any]
+    payload_hash: str
     rationale: str | None
     status: ApprovalStatus
+    expires_at: datetime | None = None
+    is_expired: bool = False
     decision_comment: str | None
     decided_at: datetime | None
+    cancelled_at: datetime | None = None
     execution_result: dict[str, Any] | None
     created_at: datetime
     updated_at: datetime
 
 
 class WorkflowRunResponse(BaseModel):
-    """Serialized state, trace, usage, and pending approval of a workflow run."""
+    """Serialized state, trace, usage, idempotency key, and pending approval of a run."""
 
     id: uuid.UUID
     organization_id: uuid.UUID
     created_by_user_id: uuid.UUID | None
+    idempotency_key: str | None = None
     status: WorkflowStatus
     goal: str
     max_steps: int
