@@ -69,7 +69,7 @@ def _decode_text_bytes(data: bytes) -> tuple[str, str]:
             continue
     raise AppError(
         "Unable to decode plain-text document.",
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         error_code="extraction_failed",
     )
 
@@ -103,7 +103,7 @@ class PdfExtractor:
         except Exception as exc:
             raise AppError(
                 "Unable to open PDF document for text extraction.",
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 error_code="extraction_failed",
             ) from exc
 
@@ -111,7 +111,7 @@ class PdfExtractor:
             if getattr(pdf, "needs_pass", False):
                 raise AppError(
                     "Password-protected PDF documents are not supported.",
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     error_code="encrypted_document",
                 )
 
@@ -195,7 +195,7 @@ class DocxExtractor:
         except Exception as exc:
             raise AppError(
                 "Unable to open DOCX document for text extraction.",
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 error_code="extraction_failed",
             ) from exc
 
@@ -270,7 +270,7 @@ class XlsxExtractor:
         except Exception as exc:
             raise AppError(
                 "Unable to open XLSX workbook for text extraction.",
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 error_code="extraction_failed",
             ) from exc
 

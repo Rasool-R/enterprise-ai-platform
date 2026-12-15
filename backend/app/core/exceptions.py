@@ -152,7 +152,7 @@ async def _handle_validation_error(_request: Request, exc: Exception) -> JSONRes
     ]
     logger.warning("request_validation_failed", error_count=len(sanitized_errors))
     return _error_json(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         error_code="validation_error",
         message="Request validation failed.",
         details={"errors": sanitized_errors},

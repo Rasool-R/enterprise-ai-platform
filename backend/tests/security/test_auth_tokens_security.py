@@ -3,6 +3,7 @@
 import base64
 import json
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 
 import jwt
@@ -45,17 +46,45 @@ def _collect_dependency_calls(dependant: Dependant) -> set[object]:
     return calls
 
 
+def _iter_api_routes(
+    routes: Iterable[object],
+) -> list[tuple[str, APIRoute, Dependant]]:
+    collected: list[tuple[str, APIRoute, Dependant]] = []
+    for route in routes:
+        if isinstance(route, APIRoute):
+            collected.append((route.path, route, route.dependant))
+            continue
+
+        effective_contexts_fn = getattr(route, "effective_route_contexts", None)
+        if callable(effective_contexts_fn):
+            for ctx in effective_contexts_fn():
+                original = getattr(ctx, "original_route", None)
+                if not isinstance(original, APIRoute):
+                    continue
+                full_path = str(
+                    getattr(ctx, "path_format", None) or getattr(ctx, "path", None) or original.path
+                )
+                ctx_dependant = getattr(ctx, "dependant", None)
+                resolved_dependant = (
+                    ctx_dependant if isinstance(ctx_dependant, Dependant) else original.dependant
+                )
+                collected.append((full_path, original, resolved_dependant))
+    return collected
+
+
 def test_all_non_public_routes_enforce_tenant_authentication(app: FastAPI) -> None:
     protected_routes = [
-        route for route in app.routes if isinstance(route, APIRoute) and route.path not in _PUBLIC_PATHS
+        (full_path, route, dependant)
+        for full_path, route, dependant in _iter_api_routes(app.routes)
+        if full_path not in _PUBLIC_PATHS
     ]
     assert protected_routes
 
-    for route in protected_routes:
-        calls = _collect_dependency_calls(route.dependant)
+    for full_path, route, dependant in protected_routes:
+        calls = _collect_dependency_calls(dependant)
         assert (
             get_tenant_context in calls
-        ), f"Protected route {route.methods} {route.path} is missing get_tenant_context."
+        ), f"Protected route {route.methods} {full_path} is missing get_tenant_context."
 
 
 async def test_protected_endpoints_reject_missing_and_malformed_auth_headers(

@@ -218,7 +218,7 @@ def validate_and_detect_upload(
     if size_bytes > max_size_bytes:
         raise AppError(
             f"File size exceeds maximum limit of {max_size_bytes} bytes.",
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             error_code="file_too_large",
         )
 

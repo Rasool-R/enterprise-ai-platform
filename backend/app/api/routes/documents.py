@@ -41,7 +41,7 @@ async def _read_bounded_upload(upload: UploadFile, max_size_bytes: int) -> bytes
         if len(buffer) > max_size_bytes:
             raise AppError(
                 f"File size exceeds maximum limit of {max_size_bytes} bytes.",
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 error_code="file_too_large",
             )
     return bytes(buffer)

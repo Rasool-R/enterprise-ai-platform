@@ -126,7 +126,7 @@ class IngestionPipeline:
             if not chunk_payloads:
                 raise AppError(
                     "No extractable text was found in the document.",
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     error_code="no_extractable_text",
                 )
             self._mark_stage(document, DocumentStage.NORMALIZATION, "completed")
