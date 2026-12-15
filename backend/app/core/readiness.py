@@ -106,7 +106,7 @@ def _check_redis_sync(redis_url: str, timeout_seconds: float) -> DependencyCheck
         )
     finally:
         # redis-py 5.2.1 ships py.typed but omits a return annotation on close().
-        client.close()  # type: ignore[no-untyped-call]
+        client.close()
 
     latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
     if not pong:
