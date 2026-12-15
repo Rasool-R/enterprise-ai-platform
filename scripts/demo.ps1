@@ -4,8 +4,9 @@ Reproducible end-to-end demonstration of the Enterprise AI Knowledge & Workflow 
 
 .DESCRIPTION
 Verifies API health, registers a fresh demo organization, uploads bilingual (English and Persian)
-documents, inspects MCP tool schemas, and — when an LLM/Embedding API key is configured — runs
-document ingestion, grounded RAG queries with citations, and a LangGraph workflow check.
+documents, discovers MCP-compatible tools, inspects the data retention policy, and — when an
+LLM/Embedding API key is configured — runs ingestion, multi-turn hybrid RAG chat, deterministic
+Gregorian/Shamsi contract expiry analysis, and a HITL-gated workflow.
 #>
 [CmdletBinding()]
 param(
@@ -88,47 +89,64 @@ Full-time employees receive 20 days of paid annual leave per calendar year.
 
 Section 2: Vendor Contract Expiry
 
-The Alpha Cloud support contract expires on 2027-01-15 with 30 days advance renewal notice.
+Contract CNT-9042-IR with Alpha Cloud expires on 2027-01-15 with 30 days advance renewal notice to renewals@acme.example.
 "@
 
 $faDoc = Upload-TextDocument -Token $token -Filename "contract_fa.txt" -Content @"
 ماده ۱: مدت قرارداد
 
-قرارداد پشتیبانی نرم‌افزاری شرکت پارس در تاریخ ۱۴۰۵/۱۲/۲۹ منقضی می‌شود و تمدید آن منوط به توافق کتبی طرفین است.
+قرارداد پشتیبانی نرم‌افزاری شرکت پارس با کد PRS-405 در تاریخ ۱۴۰۵/۱۲/۲۹ منقضی می‌شود و تمدید آن نیازمند اطلاع ۳۰ روز پیش از انقضا است.
 "@
 
 Write-Host "Uploaded EN doc: $($enDoc.id) ($($enDoc.filename))" -ForegroundColor Green
 Write-Host "Uploaded FA doc: $($faDoc.id) ($($faDoc.filename))" -ForegroundColor Green
 
-Write-Section "4. Discover MCP-Compatible Tools"
+Write-Section "4. Discover MCP-Compatible Tools & Privacy Retention Policy"
 $tools = Invoke-RestMethod -Uri "$baseUrl/api/v1/tools" -Method Get -Headers $headers
 foreach ($tool in $tools) {
     Write-Host " - $($tool.name) [risk=$($tool.annotations.riskLevel), approval=$($tool.annotations.requiresApproval)]"
 }
+$retention = Invoke-RestMethod -Uri "$baseUrl/api/v1/organizations/current/retention" -Method Get -Headers $headers
+Write-Host "Retention windows: conversations=$($retention.conversations_days)d, workflows=$($retention.workflow_runs_days)d, audits=$($retention.audit_logs_days)d" -ForegroundColor Green
 
-Write-Section "5. Ingest Documents & Execute Grounded RAG / Agent Workflow"
+Write-Section "5. Ingest, Multi-Turn Hybrid RAG, Contract Expiry Analysis & HITL Workflow"
 try {
     $ingEn = Invoke-RestMethod -Uri "$baseUrl/api/v1/documents/$($enDoc.id)/ingest" -Method Post -Headers $headers
     $ingFa = Invoke-RestMethod -Uri "$baseUrl/api/v1/documents/$($faDoc.id)/ingest" -Method Post -Headers $headers
     Write-Host "Ingested EN chunks: $($ingEn.doc_metadata.chunk_count) | FA chunks: $($ingFa.doc_metadata.chunk_count)" -ForegroundColor Green
 
-    $ragPayload = @{
-        query = "When does the Alpha Cloud support contract expire?"
-        top_k = 5
+    $conv = Invoke-RestMethod -Uri "$baseUrl/api/v1/conversations" -Method Post -Headers $headers -ContentType "application/json" -Body "{}"
+    $msgPayload = @{
+        query          = "When does contract CNT-9042-IR expire?"
+        top_k          = 5
+        retrieval_mode = "hybrid"
+        use_reranker   = $true
     } | ConvertTo-Json
     $ragResp = Invoke-RestMethod `
-        -Uri "$baseUrl/api/v1/rag/query" `
+        -Uri "$baseUrl/api/v1/conversations/$($conv.id)/messages" `
         -Method Post `
         -Headers $headers `
         -ContentType "application/json" `
-        -Body $ragPayload
-
-    Write-Host "RAG Grounded: $($ragResp.grounded) | Citations: $($ragResp.citations.Count) | Cost: `$$($ragResp.usage.estimated_cost_usd)" -ForegroundColor Green
+        -Body $msgPayload
+    Write-Host "Hybrid RAG Grounded: $($ragResp.grounded) | Mode: $($ragResp.retrieval_mode) | Prompt: $($ragResp.prompt_id)@$($ragResp.prompt_version)" -ForegroundColor Green
     Write-Host "Answer: $($ragResp.answer)"
 
+    $expiryPayload = @{
+        window_days    = 100
+        reference_date = "2026-12-14"
+    } | ConvertTo-Json
+    $expiry = Invoke-RestMethod `
+        -Uri "$baseUrl/api/v1/analysis/contracts/expiring" `
+        -Method Post `
+        -Headers $headers `
+        -ContentType "application/json" `
+        -Body $expiryPayload
+    Write-Host "Contract Expiry Scan: expiring=$($expiry.expiring_count) / scanned=$($expiry.total_documents_scanned)" -ForegroundColor Green
+
     $wfPayload = @{
-        goal      = "Check when the Alpha Cloud contract expires and open a renewal compliance ticket."
-        max_steps = 5
+        goal            = "Find expiring contracts, draft renewal email, and request approval to send."
+        max_steps       = 6
+        idempotency_key = "demo-wf-$runId"
     } | ConvertTo-Json
     $wfResp = Invoke-RestMethod `
         -Uri "$baseUrl/api/v1/workflows/runs" `
@@ -136,10 +154,9 @@ try {
         -Headers $headers `
         -ContentType "application/json" `
         -Body $wfPayload
-
     Write-Host "Workflow Run $($wfResp.id) status: $($wfResp.status)" -ForegroundColor Green
     if ($null -ne $wfResp.pending_approval) {
-        Write-Host "HITL Approval Created: $($wfResp.pending_approval.id) for tool '$($wfResp.pending_approval.tool_name)'" -ForegroundColor Yellow
+        Write-Host "HITL Approval Created: $($wfResp.pending_approval.id) | SHA-256: $($wfResp.pending_approval.payload_hash.Substring(0, 16))..." -ForegroundColor Yellow
     }
 }
 catch {

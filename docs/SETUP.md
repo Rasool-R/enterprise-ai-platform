@@ -9,102 +9,79 @@
 
 ## 1. Environment Configuration
 
-Copy the example environment files from the repository root:
+Copy the environment templates from the repository root:
 
 ```powershell
 Copy-Item .env.example .env
 Copy-Item frontend/.env.example frontend/.env
 ```
 
-Key environment variables in `.env`:
+Core variables in `.env`:
 
-| Variable | Description | Default |
+| Group | Variables | Notes |
 | --- | --- | --- |
-| `JWT_SECRET_KEY` | Signing secret for HS256 JWTs (min 32 chars; must change in production) | Dev-only placeholder |
-| `POSTGRES_PORT` | Host port mapped to PostgreSQL (change to `5433` if local Postgres occupies `5432`) | `5432` |
-| `DATABASE_URL` | PostgreSQL connection URL for local CLI tools (`alembic`, `pytest`) | `postgresql+psycopg://...@localhost:5432/enterprise_ai` |
-| `LLM_API_BASE_URL` | OpenAI-compatible base URL for chat completions | `https://api.openai.com/v1` |
-| `LLM_API_KEY` | API key for LLM provider (also used as fallback for embeddings) | *(empty)* |
-| `LLM_MODEL` | Chat model identifier | `gpt-4o-mini` |
-| `EMBEDDING_API_BASE_URL` | Optional dedicated base URL for embeddings | *(falls back to LLM)* |
-| `EMBEDDING_API_KEY` | Optional dedicated API key for embeddings | *(falls back to LLM)* |
-| `EMBEDDING_MODEL` | Embedding model identifier | `text-embedding-3-small` |
-| `EMBEDDING_DIMENSION` | Expected vector dimension stored in `pgvector` | `1536` |
+| Auth & DB | `JWT_SECRET_KEY`, `DATABASE_URL`, `POSTGRES_PORT`, `REDIS_URL` | Change `POSTGRES_PORT` to `5433` if local Postgres occupies `5432` |
+| LLM & Embeddings | `LLM_API_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSION` | OpenAI-compatible HTTP endpoints |
+| Retrieval & Memory | `RAG_RETRIEVAL_MODE` (`hybrid`), `RAG_RERANKER_PROVIDER` (`lexical` / `http` / `none`), `RAG_MAX_CONTEXT_TOKENS`, `RAG_ENABLE_FOLLOWUP_REWRITE` | Set `RAG_RERANKER_API_BASE_URL` when using `http` cross-encoder |
+| OCR & Workers | `OCR_ENABLED`, `OCR_LANGUAGES` (`eng+fas`), `CELERY_MAX_RETRIES`, `CELERY_RETRY_BACKOFF_SECONDS` | Tesseract `eng` + `fas` preinstalled in Docker image |
+| HITL & Tools | `APPROVAL_DEFAULT_TTL_MINUTES`, `TOOL_DEFAULT_TIMEOUT_SECONDS`, `TOOL_ALLOWED_NAMES` | Empty `TOOL_ALLOWED_NAMES` allows all registered tools |
+| Security & Retention | `RATE_LIMIT_ENABLED`, `RATE_LIMIT_BACKEND` (`redis`), `RETENTION_*_DAYS` | Tiered auth/AI/default limits |
+| Observability | `GRAFANA_PORT`, `TRACING_ENABLED`, `LANGFUSE_*`, `TRACING_LANGSMITH_ENABLED` | LangSmith off by default; document redaction enforced |
 
-## 2. Running the Full Stack via Docker Compose
+## 2. Running the Stack with Docker Compose
 
 ```powershell
-# Start PostgreSQL (pgvector), Redis, FastAPI API, and Nginx-served Frontend
+# Start core stack: PostgreSQL (pgvector), Redis, FastAPI API, Celery Worker, and Frontend
 docker compose up -d --build
 
-# Apply Alembic database migrations
+# Apply all Alembic migrations
 docker compose exec api alembic upgrade head
 
-# Verify service health
+# Verify health and readiness
 Invoke-RestMethod http://localhost:8000/health
 Invoke-RestMethod http://localhost:8000/ready
 ```
 
-Optional Prometheus monitoring stack:
+Optional profiles:
 
 ```powershell
-docker compose --profile observability up -d prometheus
+# Prometheus (http://localhost:9090) + Grafana (http://localhost:3001)
+docker compose --profile observability up -d
+
+# Self-hosted Langfuse UI (http://localhost:3002)
+docker compose --profile tracing up -d
 ```
 
-To stop services while preserving database volumes:
-
-```powershell
-docker compose down
-```
-
-## 3. Local Development & Verification
-
-### Backend
+## 3. Local Development & Testing
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e "./backend[dev]"
 
+# Backend checks (offline unit, security, E2E, and performance benchmarks)
 cd backend
 ruff check .
 ruff format --check .
 mypy
-
-# Fast unit, security, and offline evaluation tests (no Docker required)
 pytest
 
-# Full suite including PostgreSQL, pgvector, and RLS integration tests
-# (requires `docker compose up -d postgres` and `alembic upgrade head`)
+# Full backend suite with PostgreSQL + pgvector + RLS + coverage
 alembic upgrade head
-pytest -o addopts="-ra -q"
+pytest -o addopts="-ra -q" --cov=app --cov-fail-under=80
 cd ..
-```
 
-### Offline Evaluation Harness
-
-```powershell
-cd backend
-python -m app.evals.cli `
-  --dataset ../evals/datasets/platform_eval_v1.json `
-  --output-json ../evals/reports/latest_report.json `
-  --output-md ../evals/reports/latest_report.md
-cd ..
-```
-
-### Frontend
-
-```powershell
+# Frontend checks
 cd frontend
 npm ci
 npm run typecheck
 npm test
 npm run build
-npm run dev
+cd ..
 ```
 
 ## 4. Troubleshooting
 
-* **PostgreSQL `password authentication failed` on `127.0.0.1:5432`:** A local Windows PostgreSQL service is likely listening on port `5432`. Set `POSTGRES_PORT=5433` and update `DATABASE_URL` port to `5433` in `.env`, then run `docker compose up -d postgres`.
-* **`503 service_unavailable` during `/ingest`, `/rag/query`, or `/workflows/runs`:** Verify `LLM_API_KEY` (and `EMBEDDING_API_KEY` if using a separate provider) is set in `.env` and recreate the `api` container via `docker compose up -d api`.
-* **Docker port conflict on `5173` or `8000`:** Override `FRONTEND_PORT` or `API_PORT` in `.env`.
+* **PostgreSQL authentication failure on `127.0.0.1:5432`:** A host PostgreSQL service is likely bound to `5432`. Set `POSTGRES_PORT=5433` and update `DATABASE_URL` in `.env`, then restart `postgres`.
+* **`503 service_unavailable` on `/ingest`, `/rag/query`, or `/workflows/runs`:** Set `LLM_API_KEY` (and optional `EMBEDDING_API_KEY`) in `.env` and recreate `api` and `worker` containers (`docker compose up -d api worker`).
+* **Running Celery directly on Windows outside Docker:** Add `--pool=solo` because Windows lacks `fork`; inside Docker Compose the Linux worker runs with `--concurrency=2`.
